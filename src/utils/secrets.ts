@@ -37,8 +37,9 @@ import { ADDON_VERSION_SECRET_KEY, INSTALLED_ADDON_VERSION_SECRET_KEY, SIMPLEFIN
 import { SIMPLEFIN_PROBLEMS_SECRET_KEY, parseConnectionProblems, type ConnectionProblemsRecord } from '../../shared/connection-problems';
 import { REFUSED_ALERTED_SECRET_KEY } from '../../shared/refused-alerts';
 import {
-  RECEIPT_CONFIG_SECRET_KEY, RECEIPT_STATUS_SECRET_KEY, parseReceiptHostStatus, receiptReaderConfigForEditing,
-  type ReceiptHostStatus, type ReceiptReaderConfig,
+  RECEIPT_CONFIG_SECRET_KEY, RECEIPT_STATUS_SECRET_KEY, parseReceiptHostStatus,
+  receiptReaderSettings, storedReceiptReaderConfig,
+  type ApiKeyChange, type ReceiptHostStatus, type ReceiptReaderSettings,
 } from '../../shared/receipt-flow';
 import {
   HA_ADDON_QUEUE_SECRET_KEY, HA_CONFIG_SECRET_KEY, HA_OUTBOX_SECRET_KEY, haTestEntry,
@@ -492,14 +493,15 @@ export class SecretsStore {
     await this.ctx.api.secrets.set(REFUSED_ALERTED_SECRET_KEY, json);
   }
 
-  /** The receipt reader's settings (shared/receipt-flow.ts): the companion reads them. */
-  async getReceiptReaderConfig(): Promise<ReceiptReaderConfig> {
-    return receiptReaderConfigForEditing(await this.ctx.api.secrets.get(RECEIPT_CONFIG_SECRET_KEY));
+  /** The receipt reader's settings for the settings card (shared/receipt-flow.ts).
+   *  The saved key never comes back: only whether one is saved. */
+  async getReceiptReaderConfig(): Promise<ReceiptReaderSettings> {
+    return receiptReaderSettings(await this.ctx.api.secrets.get(RECEIPT_CONFIG_SECRET_KEY));
   }
-  async setReceiptReaderConfig(config: ReceiptReaderConfig): Promise<void> {
-    await this.ctx.api.secrets.set(RECEIPT_CONFIG_SECRET_KEY, JSON.stringify({
-      enabled: config.enabled, url: config.url.trim(), model: config.model.trim(),
-    }));
+  /** Saves the settings and applies `apiKey` to the stored key (keep by default). */
+  async setReceiptReaderConfig(settings: Omit<ReceiptReaderSettings, 'hasApiKey'>, apiKey: ApiKeyChange = { kind: 'keep' }): Promise<void> {
+    const raw = await this.ctx.api.secrets.get(RECEIPT_CONFIG_SECRET_KEY);
+    await this.ctx.api.secrets.set(RECEIPT_CONFIG_SECRET_KEY, storedReceiptReaderConfig(settings, apiKey, raw));
   }
   /** The companion's last look at the model host; null before its first. */
   async getReceiptHostStatus(): Promise<ReceiptHostStatus | null> {

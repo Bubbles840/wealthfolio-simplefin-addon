@@ -5,6 +5,7 @@ import {
   pruneReceiptState, receiptFingerprint, receiptReaderConfigForEditing, renderCategoryPicker, renderGiftAccountPicker,
   renderChargePicker, renderItemPicker, renderProposal, splitLines, undoKeyboard, fullyCategorized, NO_CATEGORY,
   type ReceiptCategory, type ReceiptProposal, type ReceiptState,
+  sameModelHost, storedReceiptReaderConfig,
 } from './receipt-flow.js';
 import { buildReceipt, type Receipt } from './receipt.js';
 import type { SpendRow } from './wf-spending.js';
@@ -41,10 +42,10 @@ const proposal = (): ReceiptProposal => newProposal('abcd1234', receipt(), [UUID
 describe('settings', () => {
   it('counts the reader as set up only when switched on with a host, trimming the host', () => {
     expect(parseReceiptReaderConfig(JSON.stringify({ enabled: true, url: ' http://mac.local:11434/ ', model: '' })))
-      .toEqual({ enabled: true, url: 'http://mac.local:11434', model: DEFAULT_RECEIPT_MODEL });
+      .toEqual({ enabled: true, url: 'http://mac.local:11434', provider: 'ollama', apiKey: '', model: DEFAULT_RECEIPT_MODEL });
     expect(parseReceiptReaderConfig(JSON.stringify({ enabled: false, url: 'http://x' }))).toBeNull();
     expect(parseReceiptReaderConfig(JSON.stringify({ url: ' ' }))).toBeNull();
-    expect(receiptReaderConfigForEditing('not json')).toEqual({ enabled: true, url: '', model: DEFAULT_RECEIPT_MODEL });
+    expect(receiptReaderConfigForEditing('not json')).toEqual({ enabled: true, url: '', provider: 'ollama', apiKey: '', model: DEFAULT_RECEIPT_MODEL });
   });
 });
 
@@ -276,5 +277,87 @@ describe('droppedByPrune', () => {
     }));
     const d = droppedByPrune(s, pruneReceiptState(s, NOW));
     expect([d.queue.map((q) => q.fileUniqueId), d.waiting.map((p) => p.id)]).toEqual([['old'], ['w-old']]);
+  });
+});
+
+describe('settings: OpenAI-compatible host', () => {
+  it('reads a saved config without a provider as Ollama, with no key', () => {
+    expect(receiptReaderConfigForEditing(JSON.stringify({ url: 'http://192.168.1.20:11434', model: '' })))
+      .toEqual({ enabled: true, url: 'http://192.168.1.20:11434', provider: 'ollama', apiKey: '', model: DEFAULT_RECEIPT_MODEL });
+    expect(receiptReaderConfigForEditing('not json'))
+      .toEqual({ enabled: true, url: '', provider: 'ollama', apiKey: '', model: DEFAULT_RECEIPT_MODEL });
+  });
+
+  it('keeps an OpenAI host with its key, trimmed, and reads any other provider as Ollama', () => {
+    expect(receiptReaderConfigForEditing(JSON.stringify({ url: 'http://192.168.1.20:8000', provider: 'openai', model: 'example-vl-model', apiKey: ' test-key-123 ' })))
+      .toEqual({ enabled: true, url: 'http://192.168.1.20:8000', provider: 'openai', apiKey: 'test-key-123', model: 'example-vl-model' });
+    expect(receiptReaderConfigForEditing(JSON.stringify({ provider: 'mistral' })).provider).toBe('ollama');
+    expect(receiptReaderConfigForEditing(JSON.stringify({ provider: 'openai', apiKey: 42 })).apiKey).toBe('');
+  });
+
+  it('needs a model on an OpenAI host, but fills in the Ollama default', () => {
+    expect(parseReceiptReaderConfig(JSON.stringify({ url: 'http://192.168.1.20:8000', provider: 'openai', model: '   ' }))).toBeNull();
+    expect(parseReceiptReaderConfig(JSON.stringify({ url: 'http://192.168.1.20:11434', model: '' })))
+      .toEqual({ enabled: true, url: 'http://192.168.1.20:11434', provider: 'ollama', apiKey: '', model: DEFAULT_RECEIPT_MODEL });
+  });
+
+  it('strips a pasted /v1 from an OpenAI host, not from an Ollama one', () => {
+    expect(parseReceiptReaderConfig(JSON.stringify({ url: 'https://host:8000/v1/', provider: 'openai', model: 'example-vl-model' }))?.url).toBe('https://host:8000');
+    expect(parseReceiptReaderConfig(JSON.stringify({ url: 'https://host:8000/v1', provider: 'openai', model: 'example-vl-model' }))?.url).toBe('https://host:8000');
+    expect(parseReceiptReaderConfig(JSON.stringify({ url: 'http://192.168.1.20:11434/v1', provider: 'openai', model: 'example-vl-model' }))?.url).toBe('http://192.168.1.20:11434');
+    expect(parseReceiptReaderConfig(JSON.stringify({ url: 'http://192.168.1.20:11434/v1', model: 'm' }))?.url).toBe('http://192.168.1.20:11434/v1');
+  });
+
+  it('checks the OpenAI model list by exact id, and a missing or odd list as empty', () => {
+    const models = { data: [{ id: 'example-vl-model' }, { id: 'gpt-4o' }] };
+    expect(modelProblem(models, 'example-vl-model', 'openai')).toBeNull();
+    expect(modelProblem(models, 'example-vl:32b', 'openai')).toBe("example-vl:32b isn't available on the model host");
+    expect([modelProblem({ data: [] }, 'm', 'openai'), modelProblem('junk', 'm', 'openai'), modelProblem({ data: 'nope' }, 'm', 'openai')]).toEqual([
+      "m isn't available on the model host",
+      "m isn't available on the model host",
+      "m isn't available on the model host",
+    ]);
+  });
+
+  it('still checks the Ollama list by name and tag with the two-argument call', () => {
+    const tags = { models: [{ name: 'qwen2.5vl:32b' }] };
+    expect(modelProblem(tags, 'qwen2.5vl:32b')).toBeNull();
+    expect(modelProblem(tags, 'llava')).toMatch(/isn't installed.*ollama pull llava/);
+  });
+});
+
+describe('the saved key stays with its address', () => {
+  const prev = JSON.stringify({ enabled: true, provider: 'openai', url: 'http://192.168.1.20:8000', model: 'm', apiKey: 'test-key-123' });
+  const settings = (url: string) => ({ enabled: true, provider: 'openai' as const, url, model: 'm' });
+  const keyOf = (json: string) => (JSON.parse(json) as { apiKey: string }).apiKey;
+
+  it('keeps the key for the same address, written with or without a trailing slash or /v1', () => {
+    for (const url of ['http://192.168.1.20:8000', ' http://192.168.1.20:8000/ ', 'http://192.168.1.20:8000/v1', 'HTTP://192.168.1.20:8000/v1/']) {
+      expect(keyOf(storedReceiptReaderConfig(settings(url), { kind: 'keep' }, prev))).toBe('test-key-123');
+    }
+  });
+
+  it('drops a kept key when the address names another host, port or scheme', () => {
+    for (const url of ['http://192.168.1.21:8000', 'http://192.168.1.20:8001', 'https://192.168.1.20:8000', 'http://192.168.1.20:8000/other']) {
+      expect(keyOf(storedReceiptReaderConfig(settings(url), { kind: 'keep' }, prev))).toBe('');
+    }
+  });
+
+  it('a key typed with the new address is saved for it', () => {
+    expect(keyOf(storedReceiptReaderConfig(settings('http://192.168.1.21:8000'), { kind: 'set', key: 'test-key-456' }, prev))).toBe('test-key-456');
+  });
+
+  it('sameModelHost compares addresses as the companion calls them', () => {
+    expect(sameModelHost('http://a:8000/v1/', 'http://A:8000')).toBe(true);
+    expect(sameModelHost('http://a:8000', 'http://b:8000')).toBe(false);
+  });
+});
+
+describe('an address with a user name or password', () => {
+  it('is refused by the card and never used by the companion', () => {
+    expect(modelHostUrlProblem('http://user:secret@192.168.1.20:8000')).toMatch(/user name and password/);
+    expect(modelHostUrlProblem('http://user@192.168.1.20:8000')).toMatch(/user name and password/);
+    expect(parseReceiptReaderConfig(JSON.stringify({ enabled: true, url: 'http://user:secret@192.168.1.20:11434', model: 'm' }))).toBeNull();
+    expect(parseReceiptReaderConfig(JSON.stringify({ enabled: true, url: 'http://192.168.1.20:11434', model: 'm' }))).not.toBeNull();
   });
 });

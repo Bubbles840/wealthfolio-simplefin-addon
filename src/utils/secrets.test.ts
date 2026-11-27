@@ -643,3 +643,31 @@ describe('SecretsStore SimpleFin connection problems (#81)', () => {
     await expect(new SecretsStore(ctx).getSimplefinProblems()).rejects.toThrow('401');
   });
 });
+
+describe('SecretsStore receipt reader settings', () => {
+  it('get never returns a field named apiKey or the key itself, only that one is saved', async () => {
+    const { ctx, data } = makeCtxWithData();
+    data['receipt_reader'] = JSON.stringify({ enabled: true, provider: 'openai', url: 'http://192.168.1.20:8000', model: 'llava-7b', apiKey: 'sk-saved-123' });
+    const settings = await new SecretsStore(ctx).getReceiptReaderConfig();
+    expect(settings).toEqual({ enabled: true, url: 'http://192.168.1.20:8000', provider: 'openai', model: 'llava-7b', hasApiKey: true });
+    expect(Object.keys(settings)).not.toContain('apiKey');
+    expect(JSON.stringify(settings)).not.toContain('sk-saved-123');
+  });
+
+  it('keep keeps the old key', async () => {
+    const { ctx, data } = makeCtxWithData();
+    data['receipt_reader'] = JSON.stringify({ enabled: true, provider: 'ollama', url: 'http://192.168.1.20:11434', model: 'qwen2.5vl:32b', apiKey: 'sk-old' });
+    await new SecretsStore(ctx).setReceiptReaderConfig({ enabled: true, provider: 'ollama', url: 'http://192.168.1.20:11434', model: 'qwen2.5vl:32b' });
+    expect(JSON.parse(data['receipt_reader']).apiKey).toBe('sk-old');
+  });
+
+  it('set replaces the key (trimmed) and remove clears it', async () => {
+    const { ctx, data } = makeCtxWithData();
+    const s = new SecretsStore(ctx);
+    data['receipt_reader'] = JSON.stringify({ enabled: true, provider: 'openai', url: 'http://192.168.1.20:8000', model: 'llava-7b', apiKey: 'sk-old' });
+    await s.setReceiptReaderConfig({ enabled: true, provider: 'openai', url: 'http://192.168.1.20:8000', model: 'llava-7b' }, { kind: 'set', key: '  sk-new  ' });
+    expect(JSON.parse(data['receipt_reader']).apiKey).toBe('sk-new');
+    await s.setReceiptReaderConfig({ enabled: true, provider: 'openai', url: 'http://192.168.1.20:8000', model: 'llava-7b' }, { kind: 'remove' });
+    expect(JSON.parse(data['receipt_reader']).apiKey).toBe('');
+  });
+});
