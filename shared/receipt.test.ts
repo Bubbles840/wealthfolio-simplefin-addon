@@ -308,6 +308,40 @@ describe('a discount naming an item whose number the reading kept only in its te
   });
 });
 
+describe('a tax letter written into the amount', () => {
+  it('is read as the line\'s flag, on a discount ("10.00-A") and on an item ("49.99 A")', () => {
+    const lines = [
+      item('BREAD', '10.00', { number: '111' }),
+      item('LAMP', '49.99 A', { number: '222' }),
+      item('SOAP', '25.00', { number: '333', flag: 'A' }),
+      { kind: 'discount' as const, text: '0099 / 222', amount: '10.00-A' },
+    ];
+    expect(built(till({ lines })).items.map((i) => [i.cents, i.taxCents])).toEqual([[1000, 0], [3999, 400], [2500, 250]]);
+  });
+
+  it('adds the letter next to another flag the model gave (an "E" column), so the item is still taxed', () => {
+    const lines = [
+      item('BREAD', '10.00', { number: '111', flag: 'E' }),
+      item('LAMP', '49.99 A', { number: '222', flag: 'E' }),
+      item('SOAP', '25.00', { number: '333', flag: 'A' }),
+      till().lines[3],
+    ];
+    const receipt = built(till({ lines }));
+    expect(receipt.items.map((i) => [i.cents, i.taxCents])).toEqual([[1000, 0], [3999, 400], [2500, 250]]);
+    expect(receipt.taxBasis).toBe('printed');
+  });
+
+  it('keeps a flag the model already gave, and leaves plain amounts alone', () => {
+    const lines = [
+      item('BREAD', '10.00', { number: '111' }),
+      item('LAMP', '49.99 a', { number: '222', flag: 'A' }),
+      item('SOAP', '$25.00', { number: '333', flag: 'A' }),
+      till().lines[3],
+    ];
+    expect(built(till({ lines })).items.map((i) => [i.cents, i.taxCents])).toEqual([[1000, 0], [3999, 400], [2500, 250]]);
+  });
+});
+
 describe('withFoundDiscounts', () => {
   const missed = () => till({ lines: till().lines.slice(0, 3) });
   const coupon = { text: '0099 / 222', amount: '10.00-A', appliesTo: '222' };

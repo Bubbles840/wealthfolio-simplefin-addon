@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **A receipt whose tax letter the model wrote into an amount is read.** A model
+  can write a line's tax letter into its amount ("3.00-A") instead of its flag;
+  the amount did not parse and the receipt was refused as unreadable.
+
 ## [1.79.0] - 2026-11-27
 
 Both changes are in the companion, so pull the companion image. Update the
