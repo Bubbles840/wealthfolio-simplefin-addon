@@ -239,6 +239,20 @@ export function createAmazonItemsMenu(deps: AmazonItemsMenuDeps): AmazonItemsMen
           const nameOf = (id: string) => s.categories.find((c) => c.id === id)?.name ?? oldNames.get(id) ?? '';
           const next = itemFilingFor(charge.items, categoryOf, charge.amountCents, nameOf);
           const correction: ItemFiling = { text: item.title, categoryId: cat.id };
+          const remember = async (): Promise<boolean> => {
+            try { await deps.remember(correction); return true; } catch (err) {
+              deps.log(`Amazon items: could not remember the correction: ${String(err)}`);
+              return false;
+            }
+          };
+          if (filingKey(next) === filingKey(live)) {
+            // The price fallback (or a $0 split line) files the charge the same way whatever this item is: nothing to
+            // write or record, but the correction still applies to future charges with this item.
+            const saved = await remember();
+            s.charge = { ...charge, categoryOf };
+            const where = 'lines' in next ? 'stays split' : `stays under ${next.categoryName}`;
+            return void await say(saved ? `Remembered for next time — this charge ${where}` : `This charge ${where}, and I couldn't remember it for next time`);
+          }
           try {
             await applyItemFiling(deps.wf, charge.activityId, live, next, charge.items, categoryOf);
           } catch (err) {
@@ -247,11 +261,7 @@ export function createAmazonItemsMenu(deps: AmazonItemsMenuDeps): AmazonItemsMen
             return void await say(`Couldn't change it: ${err instanceof Error ? err.message : String(err)}`);
           }
           // After the write, so a refused change teaches nothing; a failure to remember must not hide a change that happened.
-          let remembered = true;
-          try { await deps.remember(correction); } catch (err) {
-            remembered = false;
-            deps.log(`Amazon items: could not remember the correction: ${String(err)}`);
-          }
+          const remembered = await remember();
           const updated: AmazonItemsCharge = { ...charge, categoryOf, filing: next };
           deps.record(itemsFiledDraft(updated, live, 'you', correction));
           s.charge = updated;

@@ -32,9 +32,13 @@ function make(over: Partial<AmazonItemsMenuDeps> = {}) {
     currentFiling: vi.fn(async (id: string) => live[id]),
     categories: vi.fn(async () => CATS),
     wf: {
-      assign: vi.fn(async (id: string, c: string) => { writes.push(`assign ${id} ${c}`); }),
-      replaceSplits: vi.fn(async (id: string, lines) => { writes.push(`split ${id} ${lines.map((l) => `${l.categoryId}=${l.amount}`).join(',')}`); }),
-      clearSplits: vi.fn(async (id: string) => { writes.push(`clear ${id}`); }),
+      // The live filing follows the writes, as Wealthfolio's would.
+      assign: vi.fn(async (id: string, c: string) => { writes.push(`assign ${id} ${c}`); live[id] = { categoryId: c, categoryName: CATS.find((x) => x.id === c)!.name }; }),
+      replaceSplits: vi.fn(async (id: string, lines) => {
+        writes.push(`split ${id} ${lines.map((l) => `${l.categoryId}=${l.amount}`).join(',')}`);
+        live[id] = { lines: lines.map((l) => ({ categoryId: l.categoryId, categoryName: CATS.find((x) => x.id === l.categoryId)!.name, cents: Math.round(Number(l.amount) * 100) })) };
+      }),
+      clearSplits: vi.fn(async (id: string) => { writes.push(`clear ${id}`); live[id] = null; }),
     },
     remember: vi.fn(async (f) => { remembered.push(f); }),
     record: (d) => { recorded.push(d); },
@@ -152,6 +156,33 @@ describe('Change', () => {
     await m.menu.onCallback({ data: buttons(u.edit.mock.calls[2][1]).find((b) => b.text === '« Back')!.callback_data }, u);
     expect(u.edit.mock.calls[3][0].startsWith('*Amazon charges filed*')).toBe(true);
     expect(buttons(u.edit.mock.calls[3][1])).toHaveLength(2);
+    expect(buttons(u.edit.mock.calls[3][1])[1].callback_data).toBe(second.callback_data);
+  });
+
+  it('allows a second Change on the same charge, with the first change as "before"', async () => {
+    const m = make();
+    const open = buttons(m.menu.notice([charge()])!.keyboard)[0].callback_data;
+    const u = ui();
+    for (const name of ['Health', 'Shopping']) {
+      await m.menu.onCallback({ data: open }, u);
+      const pick = buttons(u.edit.mock.calls[u.edit.mock.calls.length - 1][1]).find((b) => b.text === name)!.callback_data;
+      await m.menu.onCallback({ data: pick }, u);
+    }
+    expect(m.writes).toEqual(['assign act-1 cat-hea', 'assign act-1 cat-sho']);
+    expect(m.recorded[1].before).toEqual({ categoryId: 'cat-hea', categoryName: 'Health' });
+  });
+
+  it('only remembers a change that leaves the whole filing as it is', async () => {
+    const m = make();
+    const X: AmazonItem = { title: 'Mystery gadget', quantity: 1, unitCents: null };
+    const c = charge({ items: [BOOTS, X], categoryOf: ['cat-clo', 'cat-clo'] });
+    const u = ui();
+    await m.menu.onCallback({ data: buttons(m.menu.notice([c])!.keyboard)[0].callback_data }, u);
+    await m.menu.onCallback({ data: buttons(u.edit.mock.calls[0][1])[1].callback_data }, u);
+    await m.menu.onCallback({ data: buttons(u.edit.mock.calls[1][1]).find((b) => b.text === 'Health')!.callback_data }, u);
+    expect([m.writes, m.recorded]).toEqual([[], []]);
+    expect(m.remembered).toEqual([{ text: 'Mystery gadget', categoryId: 'cat-hea' }]);
+    expect(u.answer).toHaveBeenLastCalledWith('Remembered for next time — this charge stays under Clothing');
   });
 
   it('says when it could not remember the correction, but still shows the change', async () => {
