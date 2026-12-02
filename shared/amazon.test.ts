@@ -837,6 +837,66 @@ describe('the November 2026 layout: item titles and no category line (#96)', () 
     })).toEqual([{ orderId: '113-2704312-9904237', kind: 'shipped', totalCents: 1080, itemCount: 1, labels: ['Hair Care'] }]);
   });
 
+  describe('refusals (fix round 1)', () => {
+    const A = 'Order # 111-0000001-0000001';
+    const B = 'Order # 111-0000002-0000002';
+
+    it('voids a multi-order copy whose order states two figures, with no Grand Total preference', () => {
+      expect(read([A, '[Boots]', 'Quantity: 1', '$5098', 'Total $55.62', B, '[Socks]', 'Quantity: 2', '$999', 'Total $21.38', 'Grand Total: $77.00'])).toEqual([]);
+      expect(read([A, '[Boots]', 'Quantity: 1', '$5098', 'Total $55.62', 'Grand Total: $60.00', B, '[Socks]', 'Quantity: 2', '$999', 'Total $21.38'])).toEqual([]);
+    });
+
+    it('voids a multi-order copy where a new order number has no items of its own', () => {
+      expect(read([A, B, '[Boots]', 'Quantity: 1', '$5098', 'Total $55.62'])).toEqual([]);
+    });
+
+    it('still skips a repeated mention of an order already read', () => {
+      expect(read([A, '[Boots]', 'Quantity: 1', '$5098', 'Total $55.62', A])).toHaveLength(1);
+    });
+
+    it('reads no price from "$50" then "98", nor from a bare "$24"', () => {
+      expect(read([A, '[Boots]', 'Quantity: 1', '$50', '98', 'Total $55.62'])[0].items![0].unitCents).toBeNull();
+      expect(read([A, '[Boots]', 'Quantity: 1', '$24', 'Total $55.62'])[0].items![0].unitCents).toBeNull();
+      expect(read([A, '[Boots]', 'Quantity: 1', '$598', 'Total $55.62'])[0].items![0].unitCents).toBe(598);
+    });
+
+    it('never takes a subtotal, tax or shipping amount for an item with no price', () => {
+      for (const stop of ['Item Subtotal: $55.62', 'Estimated tax', 'Shipping & Handling']) {
+        expect(read([A, '[Boots]', 'Quantity: 1', stop, '$55.62', 'Total $55.62'])[0].items![0].unitCents).toBeNull();
+      }
+    });
+
+    it('does not take "Quantity: 0" for an item', () => {
+      expect(read([A, '[Boots]', 'Quantity: 0', '$5098', 'Total $55.62'])).toEqual([]);
+    });
+
+    it('reads the plain-text copy of Amazon Text: links, URL lines and action labels are not titles', () => {
+      const [order] = read([
+        A, 'Track package', 'https://www.amazon.com/progress-tracker/package', "Lands' End Waterproof Insulated W...",
+        'https://www.amazon.com/dp/B0ABC', 'Quantity: 1', '50.98 USD', 'Total', '55.62 USD',
+      ]);
+      expect(order.items).toEqual([{ title: "Lands' End Waterproof Insulated W", quantity: 1, unitCents: 5098 }]);
+    });
+
+    it('reads nothing when the only title candidates are an action label and a URL', () => {
+      expect(read([A, 'Track package', 'https://www.amazon.com/dp/B0ABC', 'Quantity: 1', '$5098', 'Total $55.62'])).toEqual([]);
+    });
+
+    it('lets the longest alt text win over a badge', () => {
+      expect(read([A, '[Boots, Black, 6.5]', '[Prime]', 'Quantity: 1', '$5098', 'Total $55.62'])[0].items![0].title).toBe('Boots, Black, 6.5');
+    });
+
+    it('reads a new-layout email whose visible title looks like a category line', () => {
+      const [order] = read([A, '3 Pack Kitchen Storage Items', 'Quantity: 1', '$1299', 'Total $13.99']);
+      expect(order).toMatchObject({ labels: [], itemCount: 1, items: [{ title: '3 Pack Kitchen Storage Items', quantity: 1, unitCents: 1299 }] });
+    });
+
+    it('ignores a subject that looks like a category when the body is the new layout', () => {
+      const [order] = read([A, '[100 Pack Zip Ties, Black]', 'Quantity: 1', '$999', 'Total $10.69'], 'Ordered: 100 Pack Zip Ties... and 2 more items');
+      expect(order).toMatchObject({ labels: [], items: [{ title: '100 Pack Zip Ties, Black', quantity: 1, unitCents: 999 }] });
+    });
+  });
+
   it('reports such an email as orders, so it is marked read', () => {
     expect(classifyAmazonEmail({ subject: 'Shipped: "Lands\' End Waterproof..."', plain: SHIPPED.join('\n') }).status).toBe('orders');
   });
