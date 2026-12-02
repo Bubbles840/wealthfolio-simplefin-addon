@@ -12,7 +12,8 @@
  * Redaction is aimed at what a receipt actually carries about a person: the
  * delivery line, email addresses and the names beside them, a greeting, card
  * digits, and the query strings on links (tracking and shipment codes). Order
- * numbers stay — the parser needs them, and on their own they open nothing.
+ * numbers are replaced by numbered stand-ins that stay the same across one
+ * message's subject and copies, so a pasted sample still parses as one order.
  * Host-agnostic: the companion builds samples, the addon formats them.
  */
 import type { AmazonMailParts } from './amazon.js';
@@ -34,9 +35,14 @@ const AMAZON_ADDRESS = /@amazon\.[a-z.]+$/i;
 /** `Alex - LOUISVILLE, KY` — Amazon's "ship to" line, in any case and with
  *  an optional ZIP. Replaced with the stand-in every fixture already uses, so
  *  a sample pastes in unchanged. */
-const DELIVERY_LINE = /^(\s*)\S[^\n]{0,60}? - [^\n,]{2,40}, [A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?\s*$/gm;
+const DELIVERY_LINE = /^(\s*)\S[^\n]{0,60}? [-–—] [^\n,]{2,40}, [A-Z]{2}(?:\s+\d{5}(?:-\d{4})?)?(?:,?[ \t]+[A-Za-z][A-Za-z .]{1,30})?[ \t]*(?:<[^>\n]*>?)?[ \t]*$/gm;
 /** `Hello Alex,` — a refund notice is expected to open with one. */
 const GREETING = /^(\s*(?:Hello|Hi|Dear)\s+)[^,\n]{1,40},/gim;
+/** `Alex, your package is on the way!` — the newer emails greet by first name
+ *  with no greeting word. Skips `Hello Alex,`, which GREETING already handles. */
+const NAME_GREETING = /^([ \t]*)(?![ \t])(?!(?:Hello|Hi|Dear)\s)[^,\n]{1,40}(?=,[ \t]*your?\b)/gim;
+/** `113-1234567-7654321`. */
+const ORDER_NUMBER = /\b\d{3}-\d{7}-\d{7}\b/g;
 /** `Visa ending in 4321`. */
 const CARD_DIGITS = /\b(ending in\s+)\d{4}\b/gi;
 /** Stops at `)` and `]` so a markdown link keeps its closing bracket. */
@@ -47,15 +53,26 @@ const URL_QUERY = /(https?:\/\/[^\s?#)\]]+)[?#][^\s)\]]*/g;
  * nobody has seen can carry something no pattern here knows — which is why the
  * card asks for a look before anything is posted publicly.
  */
-export function redactAmazonText(text: string): string {
+export function redactAmazonText(text: string, orders: Map<string, string> = new Map()): string {
   return text
     .replace(INVISIBLE_MARKS, '')
+    .replace(/\u00a0/g, ' ')
     .replace(ADDRESS_LINE, '$1<email>')
     .replace(EMAIL, (addr) => (AMAZON_ADDRESS.test(addr) ? addr : '<email>'))
     .replace(DELIVERY_LINE, '$1Jordan - SPRINGFIELD, IL')
     .replace(GREETING, '$1Jordan,')
+    .replace(NAME_GREETING, '$1Jordan')
     .replace(CARD_DIGITS, '$10000')
-    .replace(URL_QUERY, '$1');
+    .replace(URL_QUERY, '$1')
+    .replace(ORDER_NUMBER, (id) => {
+      let standIn = orders.get(id);
+      if (!standIn) {
+        const n = String(orders.size + 1).padStart(7, '0');
+        standIn = `111-${n}-${n}`;
+        orders.set(id, standIn);
+      }
+      return standIn;
+    });
 }
 
 function trimCopy(text: string): string {
@@ -69,13 +86,17 @@ function trimCopy(text: string): string {
 }
 
 export function toAmazonMailSample(msg: { date: string; from?: string; parts: AmazonMailParts }): AmazonMailSample {
-  const copy = (t: string | null | undefined) => trimCopy(redactAmazonText(t ?? ''));
+  const orders = new Map<string, string>();
+  const subject = redactAmazonText(msg.parts.subject ?? '', orders);
+  const copy = (t: string | null | undefined) => trimCopy(redactAmazonText(t ?? '', orders));
+  const plain = copy(msg.parts.plain);
+  const html = copy(msg.parts.html);
   return {
     at: msg.date,
     ...(msg.from ? { from: AMAZON_ADDRESS.test(msg.from) ? msg.from : '<email>' } : {}),
-    subject: redactAmazonText(msg.parts.subject ?? ''),
-    plain: copy(msg.parts.plain),
-    html: copy(msg.parts.html),
+    subject,
+    plain,
+    html,
   };
 }
 
