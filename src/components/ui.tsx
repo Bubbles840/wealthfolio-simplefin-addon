@@ -364,7 +364,10 @@ const css = `
   gap: 10px 12px;
 }
 .sfin-fields label { display: block; margin-bottom: 3px; }
-.sfin-fields input { width: 100%; }
+/* A field never grows past its column: a select is otherwise as wide as its
+   longest option and runs under the field beside it. */
+.sfin-fields > * { min-width: 0; }
+.sfin-fields input, .sfin-fields select { width: 100%; }
 .sfin-checks { display: flex; flex-direction: column; gap: 8px; }
 .sfin-check {
   display: flex; align-items: flex-start; gap: 8px;

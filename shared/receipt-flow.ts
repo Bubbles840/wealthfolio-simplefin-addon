@@ -33,10 +33,17 @@ export const SPENDING_TAXONOMY = 'spending_categories';
 
 // ── Settings ─────────────────────────────────────────────────────────────
 
+/** Which protocol the model host speaks: Ollama's native API or an OpenAI-compatible one. */
+export type ReceiptProvider = 'ollama' | 'openai';
+
 export interface ReceiptReaderConfig {
   enabled: boolean;
   /** The model host, e.g. `http://192.168.1.20:11434`. */
   url: string;
+  /** The protocol the model host speaks. Saved configs without one read as Ollama; `receiptReaderConfigForEditing` and `parseReceiptReaderConfig` always fill it in. */
+  provider: ReceiptProvider;
+  /** The host's API key; '' means none. A secret: never log it or put it in a message, and never let it reach the settings card. The same two functions always fill it in. */
+  apiKey: string;
   model: string;
 }
 
@@ -44,20 +51,81 @@ export interface ReceiptReaderConfig {
 export function receiptReaderConfigForEditing(raw: string | null | undefined): ReceiptReaderConfig {
   try {
     const v = JSON.parse(raw ?? '') as Partial<ReceiptReaderConfig>;
+    const provider: ReceiptProvider = v.provider === 'openai' ? 'openai' : 'ollama';
     return {
       enabled: v.enabled !== false,
       url: typeof v.url === 'string' ? v.url : '',
-      model: typeof v.model === 'string' && v.model.trim() ? v.model : DEFAULT_RECEIPT_MODEL,
+      provider,
+      apiKey: typeof v.apiKey === 'string' ? v.apiKey.trim() : '',
+      model: typeof v.model === 'string' && v.model.trim() ? v.model : provider === 'openai' ? '' : DEFAULT_RECEIPT_MODEL,
     };
   } catch {
-    return { enabled: true, url: '', model: DEFAULT_RECEIPT_MODEL };
+    return { enabled: true, url: '', provider: 'ollama', apiKey: '', model: DEFAULT_RECEIPT_MODEL };
   }
 }
 
-/** The settings when the reader is switched on and has a host; null otherwise. */
+/** The settings when the reader is switched on and has a host and a model; null otherwise. */
 export function parseReceiptReaderConfig(raw: string | null | undefined): ReceiptReaderConfig | null {
   const c = receiptReaderConfigForEditing(raw);
-  return c.enabled && c.url.trim() ? { ...c, url: c.url.trim().replace(/\/+$/, ''), model: c.model.trim() } : null;
+  const model = c.model.trim();
+  if (!c.enabled || !c.url.trim() || !model || modelHostUrlProblem(c.url)) return null;
+  // People often paste the /v1 of an OpenAI-compatible address into the host; it would then land in the chat URL twice.
+  let url = c.url.trim().replace(/\/+$/, '');
+  if (c.provider === 'openai') url = url.replace(/\/v1$/, '');
+  return { ...c, url, model };
+}
+
+/** The settings as the settings card sees them: the saved key itself never comes back — only whether one is saved. */
+export type ReceiptReaderSettings = Omit<ReceiptReaderConfig, 'apiKey'> & { hasApiKey: boolean };
+
+export function receiptReaderSettings(raw: string | null | undefined): ReceiptReaderSettings {
+  const { apiKey, ...rest } = receiptReaderConfigForEditing(raw);
+  return { ...rest, hasApiKey: apiKey !== '' };
+}
+
+/** What a save should do to the saved key. */
+export type ApiKeyChange = { kind: 'keep' } | { kind: 'set'; key: string } | { kind: 'remove' };
+
+/**
+ * The JSON to store for a save: the settings, url and model trimmed, and the
+ * key resolved from `change` — keep reads it from the current stored settings,
+ * an all-blank set key falls out as '', remove clears it. Never includes
+ * `hasApiKey`.
+ */
+export function storedReceiptReaderConfig(
+  settings: Omit<ReceiptReaderSettings, 'hasApiKey'>,
+  change: ApiKeyChange,
+  previousRaw: string | null | undefined,
+): string {
+  const previous = receiptReaderConfigForEditing(previousRaw);
+  // A kept key stays with the address it was saved for: it is never sent to a new one.
+  const apiKey = change.kind === 'keep'
+    ? (sameModelHost(previous.url, settings.url) ? previous.apiKey : '')
+    : change.kind === 'set' ? change.key.trim() : '';
+  return JSON.stringify({
+    enabled: settings.enabled,
+    provider: settings.provider,
+    url: settings.url.trim(),
+    model: settings.model.trim(),
+    apiKey,
+  });
+}
+
+/**
+ * Whether two addresses name the same model host: compared as the companion
+ * calls them (trimmed, no trailing slash or /v1, scheme and host in lower case).
+ */
+export function sameModelHost(a: string, b: string): boolean {
+  const norm = (u: string) => {
+    const t = u.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+    try {
+      const p = new URL(t);
+      return `${p.protocol}//${p.host}${p.pathname.replace(/\/+$/, '')}`.toLowerCase();
+    } catch {
+      return t.toLowerCase();
+    }
+  };
+  return norm(a) === norm(b);
 }
 
 /** What is wrong with a model host address, for the settings card; null when it is an http:// or https:// URL with a host. */
@@ -70,6 +138,7 @@ export function modelHostUrlProblem(url: string): string | null {
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return 'The address must start with http:// or https://.';
   if (!parsed.hostname) return 'The address needs a host name or IP address.';
+  if (parsed.username || parsed.password) return 'Leave the user name and password out of the address; put a key in the API key field.';
   return null;
 }
 
@@ -91,10 +160,18 @@ export function parseReceiptHostStatus(raw: string | null | undefined): ReceiptH
   }
 }
 
-/** What the host's model list (`/api/tags`) says about `model`; null when it is installed. */
-export function modelProblem(tags: unknown, model: string): string | null {
-  const names = Array.isArray((tags as { models?: unknown })?.models)
-    ? ((tags as { models: Array<{ name?: unknown; model?: unknown }> }).models).flatMap((m) => [m.name, m.model]).filter((x): x is string => typeof x === 'string')
+/** What the host's model list says about `model`; null when the host has it.
+ *  Ollama lists (`/api/tags`) match `model:latest` for an untagged name; an
+ *  OpenAI-compatible list (`/v1/models`) matches the `id` exactly. */
+export function modelProblem(list: unknown, model: string, provider: ReceiptProvider = 'ollama'): string | null {
+  if (provider === 'openai') {
+    const data = Array.isArray((list as { data?: unknown })?.data)
+      ? ((list as { data: Array<{ id?: unknown } | null> }).data).map((m) => m?.id).filter((x): x is string => typeof x === 'string')
+      : [];
+    return data.includes(model) ? null : `${model} isn't available on the model host`;
+  }
+  const names = Array.isArray((list as { models?: unknown })?.models)
+    ? ((list as { models: Array<{ name?: unknown; model?: unknown }> }).models).flatMap((m) => [m.name, m.model]).filter((x): x is string => typeof x === 'string')
     : [];
   const wanted = model.includes(':') ? model : `${model}:latest`;
   return names.includes(wanted) ? null : `${model} isn't installed on the model host (ollama pull ${model})`;
@@ -110,6 +187,8 @@ export interface QueuedReceipt {
   receivedAt: string;
   /** When the bot said the model host was unreachable, so it says so once. */
   offlineNoticeAt?: string;
+  /** When the bot said the model host refused the API key, so it says so once. */
+  refusedNoticeAt?: string;
 }
 
 /** One item as proposed: its whole cost (tax and charges included) and its category. */

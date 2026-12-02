@@ -795,7 +795,11 @@ more), since a whole-receipt reading sometimes leaves one out. Each filed receip
 button. Set it up under **Settings → Receipt reader**: start Ollama listening on
 the computer's home network or Tailscale address so the companion can reach it
 (`OLLAMA_HOST=192.168.1.20:11434`), and `ollama pull qwen2.5vl:32b`. Ollama has no
-password: never forward its port to the internet. The bot files a receipt paid
+password: never forward its port to the internet. Any OpenAI-compatible server
+works too (oMLX, LM Studio, llama.cpp, vLLM): pick it in the card and enter its
+address, the model id it lists and, if it has one, its API key. The key is sent
+only to that address, is never shown again or logged, and thinking models are
+asked not to think first (`enable_thinking: false`), which keeps a read to seconds. The bot files a receipt paid
 with one card, gift cards, or both; one paid in cash or with two cards is refused.
 A photo sent while the computer is asleep is read when it wakes, for up to 7 days.
 A date read more than 30 days before the day you sent the photo (or after it) is
@@ -813,7 +817,7 @@ flagged on the proposal, with a button to use the day you sent it.
 - The receipt reader is off unless configured. Photos go from Telegram to the
   companion and to the model on your own computer, nowhere else; the companion
   keeps only Telegram's reference to the photo, never the image. Ollama has no
-  password, so keep it on your home network (see [PRIVACY.md](PRIVACY.md)).
+  password, so keep it (or any other model server) on your home network (see [PRIVACY.md](PRIVACY.md)).
 
 ## Development
 

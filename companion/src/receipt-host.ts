@@ -29,6 +29,7 @@ import {
   type ReceiptCategory, type ReceiptProposal, type ReceiptReaderConfig, type ReceiptState, type SplitLine,
 } from '../../shared/receipt-flow.js';
 import { escapeMarkdown, type InlineKeyboard } from '../../shared/telegram.js';
+import { answerContent, chatRequest, chatUrl, modelHeaders, modelsUrl, type OllamaChatBody } from '../../shared/receipt-model-api.js';
 import type { ActivityWrite } from '../../shared/sync-host.js';
 import type { SpendRow } from '../../shared/wf-spending.js';
 
@@ -38,6 +39,8 @@ export const MODEL_TIMEOUT_MS = 5 * 60_000;
 const PING_TIMEOUT_MS = 5_000;
 /** How often an unchanged host status is written again, so the card's "checked" time stays honest. */
 const STATUS_REFRESH_MS = 60 * 60_000;
+/** How long a refused API key is parked before the host is asked again with the same settings. */
+export const REFUSED_PARK_MS = 60 * 60_000;
 
 const DAY_MS = 86_400_000;
 
@@ -83,6 +86,7 @@ export const RECEIPT_COPY = {
   queueFull: "I've got 20 receipts waiting to be read. Send this one again once those are done.",
   paused: 'I have 10 receipts waiting for you to confirm or cancel. I\'ll read the rest as you finish those.',
   offline: "I can't reach the computer that reads receipts. I'll read it as soon as it's back (for up to 7 days).",
+  keyRefused: "The computer that reads receipts refused the API key. Check it in the add-on: Settings → Receipt reader. I'll keep the photo for up to 7 days.",
   expired: "I couldn't read a receipt you sent a week ago: the computer that reads them never came back. Send it again when it's on.",
   unreadable: "I couldn't read that receipt. Try a sharper photo, flat and in good light.",
   gone: 'That receipt is no longer open.',
@@ -118,6 +122,17 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
   let draining: Promise<void> | null = null;
   /** Whether the bot has said it is waiting on open proposals; said once per pause. */
   let pausedNoticeSent = false;
+  /**
+   * The settings the host last refused (401/403), and when. While they are
+   * unchanged the host is not asked again for an hour, so a wrong key is not
+   * retried every tick; any change to the address, provider or key lifts it.
+   */
+  let refused: { key: string; at: number } | null = null;
+  const refusalKey = (c: ReceiptReaderConfig) => JSON.stringify([c.provider, c.url, c.apiKey]);
+  const parked = (c: ReceiptReaderConfig) =>
+    refused !== null && refused.key === refusalKey(c) && deps.now().getTime() - refused.at < REFUSED_PARK_MS;
+  /** Follow redirects unless a key is sent: a redirect must not carry the key to another address. */
+  const redirectFor = (c: ReceiptReaderConfig): RequestRedirect => (c.apiKey ? 'manual' : 'follow');
 
   /** Runs `fn` on the current state, alone, and saves what it returns. What the prune drops is said once, here. */
   function withState<T>(fn: (s: ReceiptState) => Promise<{ state: ReceiptState; result: T }> | { state: ReceiptState; result: T }): Promise<T> {
@@ -150,25 +165,75 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
   const readState = async () => pruneReceiptState(parseReceiptState(await deps.io.get(RECEIPT_STATE_SECRET_KEY)), deps.now());
   const readConfig = async () => parseReceiptReaderConfig(await deps.io.get(RECEIPT_CONFIG_SECRET_KEY));
 
-  async function postJson(url: string, body: unknown, timeoutMs: number): Promise<any> {
-    const res = await deps.fetchImpl(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!res.ok) throw new Error(`the model host answered ${res.status}`);
-    return res.json();
-  }
-
-  async function reachable(config: ReceiptReaderConfig): Promise<boolean> {
+  /**
+   * One model call, on whichever host the settings name: the answer's text, or
+   * an error whose message is built here from the failure's kind. A fetch
+   * error's own message can repeat the request (url, headers), so it is never
+   * passed on.
+   */
+  async function askModel(config: ReceiptReaderConfig, body: OllamaChatBody, timeoutMs: number): Promise<string> {
+    const provider = config.provider;
+    const timedOut = (err: unknown) => (err as { name?: unknown } | null)?.name === 'TimeoutError';
+    const signal = AbortSignal.timeout(timeoutMs);
+    const post = async (request: unknown): Promise<Response> => {
+      try {
+        return await deps.fetchImpl(chatUrl(config), {
+          method: 'POST', headers: modelHeaders(config, true), body: JSON.stringify(request), redirect: redirectFor(config), signal,
+        });
+      } catch (err) {
+        throw new Error(timedOut(err) ? 'the model host timed out' : 'the model host could not be reached');
+      }
+    };
+    const request = chatRequest(provider, body) as Record<string, unknown>;
+    let res = await post(request);
+    // A server that refuses unknown fields: ask again without the thinking switch.
+    if (res.status === 400 && 'chat_template_kwargs' in request) {
+      await res.body?.cancel().catch(() => {});
+      const { chat_template_kwargs: _unused, ...plain } = request;
+      res = await post(plain);
+    }
+    if (!res.ok) {
+      await res.body?.cancel().catch(() => {});
+      // A key refused here but not on the model list (a proxy guarding only
+      // chat, a key that can't use this model) parks like one refused there:
+      // the read's catch then asks lookAtHost, which keeps the photo queued.
+      if (res.status === 401 || res.status === 403) refused = { key: refusalKey(config), at: deps.now().getTime() };
+      throw new Error(`the model host answered ${res.status}`);
+    }
     try {
-      const res = await deps.fetchImpl(`${config.url}/api/tags`, { signal: AbortSignal.timeout(PING_TIMEOUT_MS) });
-      return res.ok;
-    } catch {
-      return false;
+      return answerContent(provider, await res.json());
+    } catch (err) {
+      throw new Error(timedOut(err) ? 'the model host timed out' : 'the model host sent a broken answer');
     }
   }
+
+  type HostLook = { state: 'ok'; list?: unknown } | { state: 'refused' } | { state: 'down'; status?: number };
+
+  /**
+   * Asks the host for its model list: `ok` (with the list when `read`),
+   * `refused` (it rejected the API key; parked, see `refused`) or `down`.
+   * Never rejects.
+   */
+  async function lookAtHost(config: ReceiptReaderConfig, read = false): Promise<HostLook> {
+    if (parked(config)) return { state: 'refused' };
+    try {
+      const res = await deps.fetchImpl(modelsUrl(config), {
+        headers: modelHeaders(config, false), redirect: redirectFor(config), signal: AbortSignal.timeout(PING_TIMEOUT_MS),
+      });
+      if (res.status === 401 || res.status === 403) {
+        refused = { key: refusalKey(config), at: deps.now().getTime() };
+        await res.body?.cancel().catch(() => {});
+        return { state: 'refused' };
+      }
+      if (res.ok) refused = null;
+      if (res.ok && read) return { state: 'ok', list: await res.json() };
+      await res.body?.cancel().catch(() => {});
+      return res.ok ? { state: 'ok' } : { state: 'down', status: res.status };
+    } catch {
+      return { state: 'down' };
+    }
+  }
+  const hostState = async (config: ReceiptReaderConfig) => (await lookAtHost(config)).state;
 
   /** The categories for these items: remembered ones first, the model for the rest. */
   async function categorize(config: ReceiptReaderConfig, store: string, items: string[], state: ReceiptState): Promise<string[]> {
@@ -182,12 +247,12 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
     if (ask.length === 0 || cats.length === 0) return out;
     const choices = categoryChoices(cats);
     try {
-      const json = await postJson(
-        `${config.url}/api/chat`,
+      const content = await askModel(
+        config,
         categoryChatRequest(config.model, store, ask.map((n) => items[n]), choices, state.filings),
         MODEL_TIMEOUT_MS,
       );
-      const ids = parseCategories(String(json?.message?.content ?? ''), choices, ask.length);
+      const ids = parseCategories(content, choices, ask.length);
       if (ids) ask.forEach((n, k) => { out[n] = ids[k]; });
       else deps.log('Receipt reader: the model gave no usable categories; the items are left for the person to pick.');
     } catch (err) {
@@ -200,11 +265,12 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
   async function categorizeItems(store: string, titles: string[], extraFilings: readonly ItemFiling[]): Promise<ItemCategoriesAnswer> {
     const config = await readConfig();
     if (!config) return { state: 'off', ids: [] };
-    if (!(await reachable(config))) return { state: 'down', ids: [] };
+    // A refused API key counts as down: the key is fixed in Settings and the charge waits.
+    if ((await hostState(config)) !== 'ok') return { state: 'down', ids: [] };
     const state = await readState();
     const ids = await categorize(config, store, titles, { ...state, filings: [...state.filings, ...extraFilings] });
     // `categorize` swallows a failed call: a host that went away is down, not an unusable answer.
-    if (ids.some((id) => id === NO_CATEGORY) && !(await reachable(config))) return { state: 'down', ids: [] };
+    if (ids.some((id) => id === NO_CATEGORY) && (await hostState(config)) !== 'ok') return { state: 'down', ids: [] };
     return { state: 'ok', ids };
   }
 
@@ -252,13 +318,16 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
         return;
       }
       pausedNoticeSent = false;
-      if (!(await reachable(config))) {
-        if (!head.offlineNoticeAt) {
+      const host = await hostState(config);
+      if (host !== 'ok') {
+        // Each reason is said once per photo: a computer that was asleep and now refuses the key says both.
+        const field = host === 'refused' ? 'refusedNoticeAt' : 'offlineNoticeAt';
+        if (!head[field]) {
           await withState((s) => ({
-            state: { ...s, queue: s.queue.map((q) => (q.fileUniqueId === head.fileUniqueId ? { ...q, offlineNoticeAt: deps.now().toISOString() } : q)) },
+            state: { ...s, queue: s.queue.map((q) => (q.fileUniqueId === head.fileUniqueId ? { ...q, [field]: deps.now().toISOString() } : q)) },
             result: undefined,
           }));
-          await deps.send(RECEIPT_COPY.offline);
+          await deps.send(host === 'refused' ? RECEIPT_COPY.keyRefused : RECEIPT_COPY.offline);
         }
         return;
       }
@@ -272,22 +341,21 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
     let reply: { text: string; keyboard?: InlineKeyboard };
     try {
       const image = Buffer.from(await deps.downloadPhoto(fileId)).toString('base64');
-      const json = await postJson(`${config.url}/api/chat`, receiptChatRequest(config.model, image), MODEL_TIMEOUT_MS);
-      const transcript = parseTranscript(String(json?.message?.content ?? ''));
+      const content = await askModel(config, receiptChatRequest(config.model, image), MODEL_TIMEOUT_MS);
+      const transcript = parseTranscript(content);
       const state = await readState();
       let built = transcript ? buildReceipt(transcript, state.rates) : null;
       // A whole-receipt reading sometimes leaves out a discount line; asked for
       // only those, the model finds it. The result must pass every check again.
       if (transcript && built && !built.ok && built.problem === 'lines-dont-add-up') {
         try {
-          const answer = await postJson(`${config.url}/api/chat`, discountChatRequest(config.model, image), MODEL_TIMEOUT_MS);
-          const found = parseDiscounts(String(answer?.message?.content ?? ''));
+          const found = parseDiscounts(await askModel(config, discountChatRequest(config.model, image), MODEL_TIMEOUT_MS));
           const fixed = found ? withFoundDiscounts(transcript, found) : null;
           const again = fixed ? buildReceipt(fixed, state.rates) : null;
           if (again?.ok) built = again;
         } catch (err) {
           // The computer went to sleep: read the photo again when it is back. Otherwise say which check failed.
-          if (!(await reachable(config))) throw err;
+          if ((await hostState(config)) !== 'ok') throw err;
           deps.log(`Receipt reader: asking for discounts failed: ${(err as Error).message}`);
         }
       }
@@ -312,8 +380,8 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
       }
     } catch (err) {
       deps.log(`Receipt reader: reading a photo failed: ${(err as Error).message}`);
-      // The computer went to sleep mid-read: keep the photo for when it is back.
-      if (!(await reachable(config))) return 'offline';
+      // The computer went to sleep mid-read, or refused the key: keep the photo for when it is back.
+      if ((await hostState(config)) !== 'ok') return 'offline';
       reply = { text: RECEIPT_COPY.unreadable };
     }
     await withState((s) => ({ state: dequeue(s), result: undefined }));
@@ -608,9 +676,15 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
       const config = await readConfig();
       if (!config) return;
       let error: string | null;
+      let look: HostLook;
       try {
-        const res = await deps.fetchImpl(`${config.url}/api/tags`, { signal: AbortSignal.timeout(PING_TIMEOUT_MS) });
-        error = res.ok ? modelProblem(await res.json(), config.model) : `the model host answered ${res.status}`;
+        look = await lookAtHost(config, true);
+        error = look.state === 'ok' ? modelProblem(look.list, config.model, config.provider)
+          : look.state === 'refused' ? 'the model host refused the API key'
+            : look.status && look.status >= 300 && look.status < 400
+              // Redirects are not followed while a key is sent: say which address to use.
+              ? `the model host answered ${look.status}, a redirect: enter the address it redirects to (often https:// or a trailing /)`
+              : look.status ? `the model host answered ${look.status}` : `Can't reach the model host at ${config.url}`;
       } catch {
         error = `Can't reach the model host at ${config.url}`;
       }

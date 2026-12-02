@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { categoryChoices, createReceiptHost, RECEIPT_COPY, type ReceiptHostDeps, type ReceiptUi } from './receipt-host.js';
+import { categoryChoices, createReceiptHost, RECEIPT_COPY, REFUSED_PARK_MS, type ReceiptHostDeps, type ReceiptUi } from './receipt-host.js';
 import {
   dayOf, RECEIPT_CONFIG_SECRET_KEY, RECEIPT_STATE_SECRET_KEY, RECEIPT_STATUS_SECRET_KEY, NO_CATEGORY, parseReceiptState, type ReceiptCategory, type SplitLine,
 } from '../../shared/receipt-flow.js';
@@ -575,6 +575,20 @@ describe('categorizeItems (Amazon items, #96)', () => {
     expect(await h.host.categorizeItems('Amazon', ['x'], [])).toEqual({ state: 'down', ids: [] });
   });
 
+  it("is 'down' when an OpenAI-compatible host refuses the API key: the key is fixed in Settings and the charge waits", async () => {
+    const h = harness();
+    h.secrets.set(RECEIPT_CONFIG_SECRET_KEY, JSON.stringify({
+      enabled: true, provider: 'openai', url: 'http://mac:8000/v1', model: 'm', apiKey: 'wrong-key',
+    }));
+    const asked: string[] = [];
+    const host = createReceiptHost({ ...h.deps, fetchImpl: (async (url: string) => {
+      asked.push(String(url));
+      return new Response(null, { status: 401 });
+    }) as unknown as typeof fetch });
+    expect(await host.categorizeItems('Amazon', ['Desk Lamp'], [])).toEqual({ state: 'down', ids: [] });
+    expect(asked).toEqual(['http://mac:8000/v1/models']);
+  });
+
   it('asks the model about the titles at Amazon, with the extra filings as examples', async () => {
     const h = harness();
     h.set({ categories: ['home_lamps_lighting', 'groceries'] });
@@ -607,5 +621,241 @@ describe('categorizeItems (Amazon items, #96)', () => {
     const h = harness();
     h.set({ categories: ['not_a_key'] });
     expect(await h.host.categorizeItems('Amazon', ['Desk Lamp'], [])).toEqual({ state: 'ok', ids: [NO_CATEGORY] });
+  });
+});
+
+describe('an OpenAI-compatible host', () => {
+  interface Call { url: string; init?: RequestInit }
+
+  /** The harness pointed at an OpenAI-compatible host, with a fetch that records what goes over the wire. */
+  function openai(over: { apiKey?: string; transcript?: ReceiptTranscript; discounts?: unknown; strict?: boolean } = {}) {
+    const h = harness();
+    const calls: Call[] = [];
+    const logs: string[] = [];
+    h.deps.log = (m) => { logs.push(m); };
+    h.secrets.set(RECEIPT_CONFIG_SECRET_KEY, JSON.stringify({
+      enabled: true, provider: 'openai', url: 'http://mac:8000/v1', model: 'm', apiKey: over.apiKey ?? 'test-key-123',
+    }));
+    let models = { status: 200, body: { data: [{ id: 'm' }] } };
+    let chatStatus = 200;
+    let chatError: Error | null = null;
+    h.deps.fetchImpl = (async (url, init) => {
+      calls.push({ url: String(url), init });
+      if (url === 'http://mac:8000/v1/models' && models.status === 0) throw new Error('ECONNREFUSED');
+      if (url === 'http://mac:8000/v1/models') return new Response(JSON.stringify(models.body), { status: models.status });
+      if (url === 'http://mac:8000/v1/chat/completions') {
+        if (chatError) throw chatError;
+        if (chatStatus !== 200) return new Response(null, { status: chatStatus });
+        if (over.strict && 'chat_template_kwargs' in JSON.parse(String(init?.body))) return new Response(null, { status: 400 });
+        const body = JSON.parse(String(init?.body)) as {
+          messages: Array<{ content: unknown }>; response_format: { json_schema: { schema: { properties?: Record<string, unknown> } } };
+        };
+        // The photo's message carries its image as parts; the category call is plain text.
+        const content = body.response_format.json_schema.schema.properties?.discounts
+          ? JSON.stringify({ discounts: over.discounts ?? [] })
+          : body.messages.some((m) => Array.isArray(m.content))
+            ? JSON.stringify(over.transcript ?? TILL)
+            : JSON.stringify({ categories: ['groceries', 'home_lamps_lighting'] });
+        return new Response(JSON.stringify({ choices: [{ message: { content } }] }), { status: 200 });
+      }
+      throw new Error(`no answer for ${url}`);
+    }) as unknown as typeof fetch;
+    return {
+      h, calls, logs,
+      post: () => calls.find((c) => c.url === 'http://mac:8000/v1/chat/completions')!,
+      get: () => calls.find((c) => c.url === 'http://mac:8000/v1/models')!,
+      setModels: (status: number, body?: unknown) => { models = { status, body: body ?? { data: [{ id: 'm' }] } }; },
+      setChat: (status?: number, error?: Error) => { chatStatus = status ?? 200; chatError = error ?? null; },
+    };
+  }
+
+  it('reads a photo via POST /v1/chat/completions — the typed /v1 is not doubled — with a json_schema and the image as a data URL, and proposes it', async () => {
+    const t = openai();
+    await proposed(t.h);
+    expect(t.calls.map((c) => c.url)).toEqual([
+      'http://mac:8000/v1/models',
+      'http://mac:8000/v1/chat/completions',
+      'http://mac:8000/v1/chat/completions',
+    ]);
+    const body = JSON.parse(String(t.post().init?.body)) as {
+      response_format: { type: string };
+      messages: Array<{ content: Array<{ type: string; image_url?: { url: string } }> }>;
+    };
+    expect(body.response_format.type).toBe('json_schema');
+    expect(body.messages[0].content.map((p) => p.type)).toEqual(['text', 'image_url']);
+    expect(body.messages[0].content[1].image_url?.url).toBe(`data:image/jpeg;base64,${Buffer.from([1, 2, 3]).toString('base64')}`);
+    expect(t.h.sent[0].text).toContain('*Home / Lamps & Lighting* — $110.00');
+  });
+
+  it('sends the key as a Bearer token on both calls, and no Authorization header without one', async () => {
+    const t = openai();
+    await proposed(t.h);
+    expect(t.post().init?.headers).toEqual({ 'Content-Type': 'application/json', Authorization: 'Bearer test-key-123' });
+    expect(t.get().init?.headers).toEqual({ Authorization: 'Bearer test-key-123' });
+    const bare = openai({ apiKey: '' });
+    await proposed(bare.h);
+    expect(bare.post().init?.headers).toEqual({ 'Content-Type': 'application/json' });
+    expect(bare.get().init?.headers).toEqual({});
+  });
+
+  it('does not follow redirects on either call', async () => {
+    const t = openai();
+    await proposed(t.h);
+    expect(t.post().init?.redirect).toBe('manual');
+    expect(t.get().init?.redirect).toBe('manual');
+  });
+
+  it('checks the model against /v1/models', async () => {
+    const t = openai();
+    await t.h.host.check();
+    expect(JSON.parse(t.h.secrets.get(RECEIPT_STATUS_SECRET_KEY)!)).toEqual({ checkedAt: NOW.toISOString(), error: null });
+    t.setModels(200, { data: [{ id: 'other' }] });
+    await t.h.host.check();
+    expect(JSON.parse(t.h.secrets.get(RECEIPT_STATUS_SECRET_KEY)!).error).toBe("m isn't available on the model host");
+  });
+
+  it('says the key was refused once, keeps the photo queued, and makes no chat request', async () => {
+    const t = openai();
+    t.setModels(401);
+    await t.h.host.check();
+    expect(JSON.parse(t.h.secrets.get(RECEIPT_STATUS_SECRET_KEY)!).error).toBe('the model host refused the API key');
+    const replies: string[] = [];
+    await t.h.host.onPhoto({ fileId: 'f1', fileUniqueId: 'u1' }, async (x) => { replies.push(x); });
+    await t.h.host.drain();
+    await t.h.host.drain();
+    expect(replies).toEqual([RECEIPT_COPY.queued]);
+    expect(t.h.sent.map((m) => m.text)).toEqual([RECEIPT_COPY.keyRefused]);
+    expect(state(t.h).queue).toHaveLength(1);
+    expect(t.calls.every((c) => !c.url.includes('/chat/completions'))).toBe(true);
+  });
+
+  it('never puts the key in a message, a log line or a secret, whatever fails', async () => {
+    const leak = (t: ReturnType<typeof openai>) => [
+      ...t.h.sent.map((m) => m.text),
+      ...t.logs,
+      ...[...t.h.secrets].filter(([k]) => k !== RECEIPT_CONFIG_SECRET_KEY).map(([, v]) => v),
+    ].join('\n');
+    const t = openai();
+    t.setChat(500);
+    await proposed(t.h);
+    expect(leak(t)).not.toContain('test-key-123');
+    const r = openai();
+    r.setChat(401);
+    await proposed(r.h);
+    expect(leak(r)).not.toContain('test-key-123');
+    const f = openai();
+    f.setChat(200, new Error('fetch failed: Authorization Bearer test-key-123 rejected'));
+    await proposed(f.h);
+    expect(leak(f)).not.toContain('test-key-123');
+  });
+
+  it('logs a timed-out read as a timeout, not as an unreachable host', async () => {
+    const t = openai();
+    t.setChat(200, Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }));
+    await proposed(t.h);
+    expect(t.logs).toContain('Receipt reader: reading a photo failed: the model host timed out');
+  });
+
+  it('asks the discounts question on the same host when the lines miss the subtotal', async () => {
+    // The lamp's 5.00 coupon left out of the reading: the lines come to 110.00, the subtotal says 105.00.
+    const missed: ReceiptTranscript = {
+      ...TILL,
+      lines: [
+        { kind: 'item', text: 'BREAD', amount: '10.00', number: '111' },
+        { kind: 'item', text: 'LAMP', amount: '100.00', number: '222', flag: 'A' },
+      ],
+      subtotal: '105.00', tax: '9.50', total: '114.50',
+      taxLines: [{ flag: 'A', rate: '10%', amount: '9.50' }],
+      payments: [{ label: 'VISA', amount: '114.50' }],
+    };
+    const t = openai({ transcript: missed, discounts: [{ text: '0000999 / 222', amount: '5.00-A', appliesTo: '222' }] });
+    t.h.set({ rows: [charge({ absCents: 11450 })] });
+    await proposed(t.h);
+    expect(state(t.h).proposals).toHaveLength(1);
+    expect(t.calls.filter((c) => c.url === 'http://mac:8000/v1/chat/completions')).toHaveLength(3);
+    expect(t.calls.every((c) => !c.url.includes('/api/'))).toBe(true);
+  });
+
+  it('parks a refused key: no request for an hour with the same settings, and a new key lifts it at once', async () => {
+    const t = openai();
+    t.setModels(401);
+    await t.h.host.check();
+    const asked = () => t.calls.filter((c) => c.url.endsWith('/v1/models')).length;
+    expect(asked()).toBe(1);
+    await t.h.host.check();
+    await t.h.host.onPhoto({ fileId: 'f1', fileUniqueId: 'u1' }, async () => {});
+    await t.h.host.drain();
+    expect(asked()).toBe(1);
+    expect(JSON.parse(t.h.secrets.get(RECEIPT_STATUS_SECRET_KEY)!).error).toBe('the model host refused the API key');
+    t.h.set({ now: new Date(NOW.getTime() + REFUSED_PARK_MS) });
+    await t.h.host.check();
+    expect(asked()).toBe(2);
+    t.h.secrets.set(RECEIPT_CONFIG_SECRET_KEY, JSON.stringify({
+      enabled: true, provider: 'openai', url: 'http://mac:8000', model: 'm', apiKey: 'test-key-456',
+    }));
+    t.setModels(200);
+    await t.h.host.check();
+    expect(asked()).toBe(3);
+    expect(JSON.parse(t.h.secrets.get(RECEIPT_STATUS_SECRET_KEY)!).error).toBeNull();
+  });
+
+  it('says both things to a photo that waited for a sleeping computer that then refuses the key', async () => {
+    const t = openai();
+    t.setModels(0);
+    await t.h.host.onPhoto({ fileId: 'f1', fileUniqueId: 'u1' }, async () => {});
+    await t.h.host.drain();
+    t.setModels(401);
+    await t.h.host.drain();
+    await t.h.host.drain();
+    expect(t.h.sent.map((m) => m.text)).toEqual([RECEIPT_COPY.offline, RECEIPT_COPY.keyRefused]);
+  });
+
+  it('parks a key refused on the read itself, though the model list took it: the photo stays queued and the card says so', async () => {
+    const t = openai();
+    t.setChat(401);
+    const replies: string[] = [];
+    await t.h.host.onPhoto({ fileId: 'f1', fileUniqueId: 'u1' }, async (x) => { replies.push(x); });
+    await t.h.host.drain();
+    await t.h.host.drain();
+    const chats = () => t.calls.filter((c) => c.url.endsWith('/chat/completions')).length;
+    expect(chats()).toBe(1);
+    expect(replies).toEqual([RECEIPT_COPY.queued]);
+    expect(t.h.sent.map((m) => m.text)).toEqual([RECEIPT_COPY.keyRefused]);
+    expect(state(t.h).queue).toHaveLength(1);
+    await t.h.host.check();
+    expect(JSON.parse(t.h.secrets.get(RECEIPT_STATUS_SECRET_KEY)!).error).toBe('the model host refused the API key');
+  });
+
+  it('tells the card which address to use when the host answers with a redirect', async () => {
+    const t = openai();
+    t.setModels(301);
+    await t.h.host.check();
+    expect(JSON.parse(t.h.secrets.get(RECEIPT_STATUS_SECRET_KEY)!).error)
+      .toBe('the model host answered 301, a redirect: enter the address it redirects to (often https:// or a trailing /)');
+    t.setModels(500);
+    await t.h.host.check();
+    expect(JSON.parse(t.h.secrets.get(RECEIPT_STATUS_SECRET_KEY)!).error).toBe('the model host answered 500');
+  });
+
+  it('follows redirects when no key is sent, so an address that redirects keeps working', async () => {
+    const bare = openai({ apiKey: '' });
+    await proposed(bare.h);
+    expect(bare.post().init?.redirect).toBe('follow');
+    expect(bare.get().init?.redirect).toBe('follow');
+  });
+
+  it('asks again without the thinking switch when the server refuses unknown fields', async () => {
+    const t = openai({ strict: true });
+    await proposed(t.h);
+    expect(state(t.h).proposals).toHaveLength(1);
+    const posts = t.calls.filter((c) => c.url.endsWith('/chat/completions')).map((c) => JSON.parse(String(c.init?.body)));
+    expect(posts.map((b) => 'chat_template_kwargs' in b)).toEqual([true, false, true, false]);
+  });
+
+  it('the Ollama host is still asked /api/tags and /api/chat', async () => {
+    const h = harness();
+    await proposed(h);
+    expect(h.calls).toContain('http://mac:11434/api/tags');
+    expect(h.calls.filter((c) => c === 'http://mac:11434/api/chat')).toHaveLength(2);
   });
 });
