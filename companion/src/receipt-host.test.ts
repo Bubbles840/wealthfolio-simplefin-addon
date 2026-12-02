@@ -741,6 +741,33 @@ describe('an OpenAI-compatible host', () => {
     expect(t.h.sent.map((m) => m.text)).toEqual([RECEIPT_COPY.offline, RECEIPT_COPY.keyRefused]);
   });
 
+  it('parks a key refused on the read itself, though the model list took it: the photo stays queued and the card says so', async () => {
+    const t = openai();
+    t.setChat(401);
+    const replies: string[] = [];
+    await t.h.host.onPhoto({ fileId: 'f1', fileUniqueId: 'u1' }, async (x) => { replies.push(x); });
+    await t.h.host.drain();
+    await t.h.host.drain();
+    const chats = () => t.calls.filter((c) => c.url.endsWith('/chat/completions')).length;
+    expect(chats()).toBe(1);
+    expect(replies).toEqual([RECEIPT_COPY.queued]);
+    expect(t.h.sent.map((m) => m.text)).toEqual([RECEIPT_COPY.keyRefused]);
+    expect(state(t.h).queue).toHaveLength(1);
+    await t.h.host.check();
+    expect(JSON.parse(t.h.secrets.get(RECEIPT_STATUS_SECRET_KEY)!).error).toBe('the model host refused the API key');
+  });
+
+  it('tells the card which address to use when the host answers with a redirect', async () => {
+    const t = openai();
+    t.setModels(301);
+    await t.h.host.check();
+    expect(JSON.parse(t.h.secrets.get(RECEIPT_STATUS_SECRET_KEY)!).error)
+      .toBe('the model host answered 301, a redirect: enter the address it redirects to (often https:// or a trailing /)');
+    t.setModels(500);
+    await t.h.host.check();
+    expect(JSON.parse(t.h.secrets.get(RECEIPT_STATUS_SECRET_KEY)!).error).toBe('the model host answered 500');
+  });
+
   it('follows redirects when no key is sent, so an address that redirects keeps working', async () => {
     const bare = openai({ apiKey: '' });
     await proposed(bare.h);

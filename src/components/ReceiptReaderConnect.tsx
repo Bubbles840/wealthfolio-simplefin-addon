@@ -150,7 +150,7 @@ export function ReceiptReaderConnect({ store, isOpen, toggleCard }: Props) {
               <label htmlFor="sfin-rr-key" className="sfin-subtle">API key</label>
               <input id="sfin-rr-key" type="password" autoComplete="off" className="sfin-select"
                 placeholder={saved.hasApiKey && !removeKey ? 'Saved — type a new key to replace it' : 'Leave blank if the server has none'}
-                value={keyInput} onChange={(e) => setKeyInput(e.target.value)} />
+                value={keyInput} onChange={(e) => { setKeyInput(e.target.value); setRemoveKey(false); }} />
               {saved.hasApiKey && (
                 removeKey ? (
                   <div className="sfin-subtle">

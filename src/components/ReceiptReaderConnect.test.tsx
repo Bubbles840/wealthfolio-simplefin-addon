@@ -117,6 +117,16 @@ describe('ReceiptReaderConnect', () => {
     await waitFor(() => expect(store.setReceiptReaderConfig).toHaveBeenCalledWith(SAVED_SETTINGS, { kind: 'remove' }));
   });
 
+  it('typing a key after Remove replaces the saved key: the remove line goes and the save sends the typed key', async () => {
+    const store = storeWith({ ...SAVED, hasApiKey: true });
+    renderCard(store);
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove saved key' }));
+    fireEvent.change(screen.getByLabelText('API key'), { target: { value: 'sk-new' } });
+    expect(screen.queryByText('The saved key will be removed when you save.')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(store.setReceiptReaderConfig).toHaveBeenCalledWith(SAVED_SETTINGS, { kind: 'set', key: 'sk-new' }));
+  });
+
   it('offers Remove right after a key is saved, and hides it right after the key is removed', async () => {
     const store = storeWith(SAVED);
     renderCard(store);

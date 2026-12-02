@@ -101,3 +101,20 @@ describe('answerContent with content parts', () => {
     expect(answerContent('openai', json)).toBe('{"a":1}');
   });
 });
+
+describe('answerContent with a code fence', () => {
+  const openai = (content: unknown) => answerContent('openai', { choices: [{ message: { content } }] });
+
+  it('takes the JSON out of one fence, with or without a language, also across content parts', () => {
+    expect(openai('```json\n{"a":1}\n```')).toBe('{"a":1}');
+    expect(openai('  ```\n{"a":\n1}\n```\n')).toBe('{"a":\n1}');
+    expect(openai('```JSON\r\n{"a":1}\r\n```')).toBe('{"a":1}');
+    expect(openai([{ type: 'text', text: '```json\n{"a":' }, { type: 'text', text: '1}\n```' }])).toBe('{"a":1}');
+  });
+
+  it('leaves an answer without a whole fence, and the Ollama path, as they are', () => {
+    expect(openai('{"a":"```"}')).toBe('{"a":"```"}');
+    expect(openai('Here it is:\n```json\n{"a":1}\n```')).toBe('Here it is:\n```json\n{"a":1}\n```');
+    expect(answerContent('ollama', { message: { content: '```json\n{"a":1}\n```' } })).toBe('```json\n{"a":1}\n```');
+  });
+});

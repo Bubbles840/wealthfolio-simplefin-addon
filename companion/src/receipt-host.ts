@@ -191,6 +191,10 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
     }
     if (!res.ok) {
       await res.body?.cancel().catch(() => {});
+      // A key refused here but not on the model list (a proxy guarding only
+      // chat, a key that can't use this model) parks like one refused there:
+      // the read's catch then asks lookAtHost, which keeps the photo queued.
+      if (res.status === 401 || res.status === 403) refused = { key: refusalKey(config), at: deps.now().getTime() };
       throw new Error(`the model host answered ${res.status}`);
     }
     try {
@@ -661,7 +665,10 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
         look = await lookAtHost(config, true);
         error = look.state === 'ok' ? modelProblem(look.list, config.model, config.provider)
           : look.state === 'refused' ? 'the model host refused the API key'
-            : look.status ? `the model host answered ${look.status}` : `Can't reach the model host at ${config.url}`;
+            : look.status && look.status >= 300 && look.status < 400
+              // Redirects are not followed while a key is sent: say which address to use.
+              ? `the model host answered ${look.status}, a redirect: enter the address it redirects to (often https:// or a trailing /)`
+              : look.status ? `the model host answered ${look.status}` : `Can't reach the model host at ${config.url}`;
       } catch {
         error = `Can't reach the model host at ${config.url}`;
       }

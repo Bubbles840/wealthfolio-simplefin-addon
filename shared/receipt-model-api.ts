@@ -71,6 +71,16 @@ export function imageMime(b64: string): string {
   return 'image/jpeg';
 }
 
+/**
+ * The answer without one code fence around it (```json … ```): a server that
+ * ignores `response_format` tends to wrap the JSON in one. Anything else is
+ * returned as it is.
+ */
+function withoutCodeFence(text: string): string {
+  const m = /^\s*```[A-Za-z]*[ \t]*\r?\n([\s\S]*?)\r?\n?```\s*$/.exec(text);
+  return m ? m[1] : text;
+}
+
 /** The model's answer out of the host's reply; '' when the reply is not one. */
 export function answerContent(provider: ReceiptProvider, json: unknown): string {
   if (provider === 'openai') {
@@ -79,10 +89,10 @@ export function answerContent(provider: ReceiptProvider, json: unknown): string 
       ? ((choices[0] as { message?: { content?: unknown } } | undefined)?.message?.content ?? '')
       : '';
     // Some servers answer with content parts rather than one string.
-    if (Array.isArray(content)) {
-      return content.map((p) => (typeof (p as { text?: unknown })?.text === 'string' ? (p as { text: string }).text : '')).join('');
-    }
-    return String(content);
+    const text = Array.isArray(content)
+      ? content.map((p) => (typeof (p as { text?: unknown })?.text === 'string' ? (p as { text: string }).text : '')).join('')
+      : String(content);
+    return withoutCodeFence(text);
   }
   return String(((json as { message?: { content?: unknown } } | null)?.message?.content ?? ''));
 }
