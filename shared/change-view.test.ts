@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  amazonLabelChange, bankUpdateChange, bookkeepingChange, categoryFiledChange, CHANGE_KINDS, connectionReplacedChange, importChange,
+  amazonItemsFiledChange, amazonLabelChange, bankUpdateChange, bookkeepingChange, categoryFiledChange, CHANGE_KINDS, connectionReplacedChange, importChange,
   stampChange, startingBalanceMovedChange, transferLinkChange, transferTypeChange, venmoNoteChange, type ChangeDraft,
 } from './change-entries.js';
 import type { ChangeLogItem } from './change-log.js';
@@ -29,6 +29,7 @@ describe('groups', () => {
     expect(changeGroupOf('import')).toBe('imports');
     expect(changeGroupOf('category-rule-created')).toBe('rules');
     expect(changeGroupOf('venmo-note')).toBe('categories');
+    expect(changeGroupOf('amazon-items-filed')).toBe('categories');
   });
 
   it('shows a kind from a newer version instead of hiding it', () => {
@@ -80,6 +81,11 @@ describe('words for one entry', () => {
       account: CHECKING, txKey: 'k', activityId: 'a', description: 'X', amountCents: -1, date: '2026-10-01',
       activityType: 'TRANSFER_OUT', previousType: null, held: true,
     }), 'New → TRANSFER_OUT (in transit)'],
+    ['an Amazon item split', amazonItemsFiledChange({
+      actor: 'auto', account: CARD, txKey: 'k', activityId: 'a', description: 'AMAZON', amountCents: -8741, itemsNote: 'Boots + Fish Oil',
+      before: { categoryId: 's', categoryName: 'Shopping' },
+      after: { lines: [{ categoryId: 'c', categoryName: 'Clothing', cents: 5562 }, { categoryId: 'h', categoryName: 'Health', cents: 3179 }] },
+    }), 'Shopping → Split: Clothing $55.62, Health $31.79'],
     ['a replaced connection', connectionReplacedChange({ fromProvider: 'SimpleFIN Bridge', toProvider: 'Lunch Flow' }),
       'SimpleFIN Bridge → Lunch Flow'],
     ['a connection made where there was none', connectionReplacedChange({ fromProvider: null, toProvider: 'Lunch Flow' }),

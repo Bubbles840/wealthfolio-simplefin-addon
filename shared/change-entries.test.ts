@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  accountCreatedChange, amazonLabelChange, amazonLabelOf, balanceCorrectionChange, bankUpdateChange, bookkeepingChange, budgetSetChange,
+  accountCreatedChange, amazonItemsFiledChange, amazonLabelChange, amazonLabelOf, balanceCorrectionChange, bankUpdateChange, bookkeepingChange, budgetSetChange,
   categoryFiledChange, categoryRuleCreatedChange, CHANGE_KINDS, changeDay, changeMoney, connectionReplacedChange, duplicateRemovedChange,
   importChange, mappingRuleCreatedChange, newEntryId, newRunId, openingBalanceFiledChange, paybackFiledChange, pendingRemovedChange,
   stampChange, startingBalanceChange, startingBalanceMovedChange, startingBalanceRemovedChange, transactionRemovedChange, transferLinkChange, transferTypeChange, venmoNoteChange,
@@ -35,7 +35,7 @@ describe('ids and stamps', () => {
   });
 
   it('lists every kind once', () => {
-    expect(new Set(CHANGE_KINDS).size).toBe(22);
+    expect(new Set(CHANGE_KINDS).size).toBe(23);
   });
 });
 
@@ -140,6 +140,16 @@ describe('summaries — one per kind, bank text raw', () => {
       description: 'VENMO CASHOUT', amountCents: 1400, date: '2026-10-09', subtypeBefore: null,
       categoryId: 'cat-rest', categoryName: 'Restaurants',
     }), 'Filed VENMO CASHOUT as a payback under Restaurants'],
+    ['amazon-items-filed (one category)', amazonItemsFiledChange({
+      actor: 'auto', account: CARD, txKey: KEY, activityId: 'act-8', description: 'AMAZON MKTPL*BB1', amountCents: -5562,
+      itemsNote: "Lands' End Waterproof Insulated Womens Snow Boots, Winter", before: null,
+      after: { categoryId: 'cat-clo', categoryName: 'Clothing' },
+    }), 'Filed AMAZON MKTPL*BB1 under Clothing (Amazon items)'],
+    ['amazon-items-filed (split)', amazonItemsFiledChange({
+      actor: 'auto', account: CARD, txKey: KEY, activityId: 'act-9', description: 'AMAZON MKTPL*CC2', amountCents: -8741,
+      itemsNote: 'Boots + Fish Oil', before: null,
+      after: { lines: [{ categoryId: 'cat-clo', categoryName: 'Clothing', cents: 5562 }, { categoryId: 'cat-hea', categoryName: 'Health', cents: 3179 }] },
+    }), 'Split AMAZON MKTPL*CC2 $87.41: Clothing $55.62, Health $31.79'],
     ['category-rule-created', categoryRuleCreatedChange({
       ruleId: 'rule-7', name: 'Telegram: TRADER JOE S', pattern: 'TRADER JOE S', categoryId: 'cat-gro', categoryName: 'Groceries',
     }), 'Created a rule: descriptions containing "TRADER JOE S" go to Groceries'],
@@ -185,6 +195,21 @@ describe('summaries — one per kind, bank text raw', () => {
 });
 
 describe('what R2 needs to undo it (P1)', () => {
+  it('an Amazon item filing records both sides as filing shapes, and a Change its correction', () => {
+    const split = { lines: [{ categoryId: 'cat-clo', categoryName: 'Clothing', cents: 5562 }, { categoryId: 'cat-hea', categoryName: 'Health', cents: 3179 }] };
+    const facts = {
+      actor: 'you' as const, account: CARD, txKey: KEY, activityId: 'act-9', description: 'AMAZON MKTPL*CC2', amountCents: -8741,
+      date: '2026-11-28', itemsNote: 'Boots + Fish Oil', before: split, after: { categoryId: 'cat-clo', categoryName: 'Clothing' },
+      correction: { text: 'Fish Oil 1000mg', categoryId: 'cat-clo' },
+    };
+    expect(amazonItemsFiledChange(facts)).toMatchObject({
+      actor: 'you', kind: 'amazon-items-filed', undoable: true, why: 'Amazon: items — Boots + Fish Oil',
+      subject: { txKeys: [KEY], activityIds: ['act-9'], description: 'AMAZON MKTPL*CC2', amountCents: -8741, date: '2026-11-28', categoryName: 'Clothing' },
+      before: split,
+      after: { categoryId: 'cat-clo', categoryName: 'Clothing', correction: { text: 'Fish Oil 1000mg', categoryId: 'cat-clo' } },
+    });
+    expect(amazonItemsFiledChange({ ...facts, before: null }).before).toEqual({ categoryId: null, categoryName: null });
+  });
   it('an import carries its activity id and tx key', () => {
     const d = importChange({
       account: CHECKING, txKey: KEY, activityId: 'act-1', description: 'X', amountCents: -100, date: '2026-10-11', pending: false, activityType: 'WITHDRAWAL',

@@ -26,7 +26,9 @@
  *  - a Venmo note: the note text and the row's note before and after;
  *  - a row you removed for good (2c R2): its tx keys and its full create payload;
  *  - a payback (1.62): its tx keys, its type and subtype before, and the
- *    spending category it was filed under.
+ *    spending category it was filed under;
+ *  - an Amazon item filing: both sides as filing shapes, and a Change's
+ *    correction.
  */
 
 import { AMAZON_ITEMS_LABEL_PREFIX, isAmazonItemsLabel } from './amazon-ledger.js';
@@ -40,6 +42,7 @@ export type ChangeKind =
   | 'duplicate-removed' | 'transaction-removed'
   | 'starting-balance' | 'starting-balance-moved' | 'starting-balance-removed' | 'balance-correction'
   | 'amazon-label' | 'venmo-note' | 'category-filed' | 'opening-balance-filed' | 'payback-filed'
+  | 'amazon-items-filed'
   | 'category-rule-created' | 'mapping-rule-created'
   | 'account-created' | 'connection-replaced'
   | 'budget-set'
@@ -51,6 +54,7 @@ export const CHANGE_KINDS: readonly ChangeKind[] = [
   'duplicate-removed', 'transaction-removed',
   'starting-balance', 'starting-balance-moved', 'starting-balance-removed', 'balance-correction',
   'amazon-label', 'venmo-note', 'category-filed', 'opening-balance-filed', 'payback-filed',
+  'amazon-items-filed',
   'category-rule-created', 'mapping-rule-created',
   'account-created', 'connection-replaced',
   'budget-set',
@@ -712,6 +716,57 @@ export function paybackFiledChange(f: PaybackFiledFacts): ChangeDraft {
     after: {
       activityType: 'CREDIT', subtype: 'REIMBURSEMENT', categoryId: f.categoryId, categoryName: f.categoryName, accountId: f.account.wfId,
     },
+    undoable: true,
+  };
+}
+
+export type ItemFilingSide =
+  | { categoryId: string; categoryName: string }
+  | { lines: Array<{ categoryId: string; categoryName: string; cents: number }> }
+  | null;
+
+export interface AmazonItemsFiledFacts {
+  actor: ChangeActor;
+  account?: ChangeAccount;
+  txKey: string;
+  activityId: string;
+  /** The bank's own text. */
+  description: string;
+  /** Signed, money out negative. */
+  amountCents: number;
+  date?: string;
+  /** `amazonItemsNote(items)`. */
+  itemsNote: string;
+  before: ItemFilingSide;
+  after: Exclude<ItemFilingSide, null>;
+  /** A Telegram Change: the correction it stored; its Undo forgets it. */
+  correction?: { text: string; categoryId: string };
+}
+
+const itemSide = (s: ItemFilingSide) => (s === null
+  ? { categoryId: null, categoryName: null }
+  : 'lines' in s ? { lines: s.lines.map((l) => ({ categoryId: l.categoryId, categoryName: l.categoryName, cents: l.cents })) }
+    : { categoryId: s.categoryId, categoryName: s.categoryName });
+
+/** An Amazon charge filed from its item names (#96), automatically or by a Telegram Change. Undo (R2): `before` back,
+ *  `noAutoFile`, and a Change's correction forgotten. */
+export function amazonItemsFiledChange(f: AmazonItemsFiledFacts): ChangeDraft {
+  const desc = what(f.description);
+  return {
+    actor: f.actor,
+    kind: 'amazon-items-filed',
+    ...(f.account ? { account: f.account } : {}),
+    subject: {
+      txKeys: [f.txKey], activityIds: [f.activityId], description: f.description, amountCents: f.amountCents,
+      ...(f.date ? { date: f.date } : {}),
+      ...('lines' in f.after ? {} : { categoryName: f.after.categoryName }),
+    },
+    summary: 'lines' in f.after
+      ? `Split ${desc} ${changeMoney(Math.abs(f.amountCents))}: ${f.after.lines.map((l) => `${l.categoryName} ${changeMoney(l.cents)}`).join(', ')}`
+      : `Filed ${desc} under ${f.after.categoryName} (Amazon items)`,
+    why: `Amazon: items — ${f.itemsNote}`,
+    before: itemSide(f.before),
+    after: { ...itemSide(f.after), ...(f.correction ? { correction: { text: f.correction.text, categoryId: f.correction.categoryId } } : {}) },
     undoable: true,
   };
 }

@@ -31,6 +31,7 @@ const GROUP_OF: Record<string, ChangeGroup> = {
   'amazon-label': 'categories',
   'venmo-note': 'categories',
   'payback-filed': 'categories',
+  'amazon-items-filed': 'categories',
   'transfer-link': 'transfers',
   'transfer-type': 'transfers',
   'duplicate-removed': 'corrections',
@@ -108,6 +109,16 @@ export function changeBeforeAfter(e: ChangeEntry): string | null {
     case 'category-filed':
     case 'opening-balance-filed':
       return `${categoryText(before)} → ${categoryText(after)}`;
+    case 'amazon-items-filed': {
+      const side = (s: unknown) => {
+        if (!isRecord(s)) return 'No category';
+        if (Array.isArray(s.lines)) {
+          return `Split: ${s.lines.filter(isRecord).map((l) => `${str(l.categoryName) ?? '?'} ${changeMoney(num(l.cents) ?? 0)}`).join(', ')}`;
+        }
+        return str(s.categoryName) ?? 'No category';
+      };
+      return `${side(before)} → ${side(after)}`;
+    }
     case 'payback-filed': {
       const side = (s: unknown) => (isRecord(s) && s.activityType === 'CREDIT'
         ? `Payback under ${str(s.categoryName) ?? 'no category'}`
