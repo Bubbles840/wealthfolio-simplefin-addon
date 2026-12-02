@@ -226,4 +226,45 @@ describe('fileAmazonItemCharges', () => {
     expect(await fileAmazonItemCharges(m.deps)).toEqual({ filed: [], waiting: 0, gaveUp: 0 });
     expect(m.deps.ledger).not.toHaveBeenCalled();
   });
+
+  it("uses one record's items per charge, not every record the charge consumed (ordered + shipped)", async () => {
+    const base = { orderId: '111-0000001-0000001', totalCents: 8741, itemCount: 2, labels: [], items: [BOOTS, FISH], emailDate: '2026-11-27', consumedBy: KEY };
+    const m = make({
+      uncategorized: vi.fn(async () => [row({ amountCents: 8741 })]),
+      ledger: vi.fn(async () => ({
+        '111-0000001-0000001|ordered|8741': { ...base, kind: 'ordered' as const },
+        '111-0000001-0000001|shipped|8741': { ...base, kind: 'shipped' as const },
+      })),
+      categorizeItems: vi.fn(async (_s: string, titles: string[]) => ({ state: 'ok' as const, ids: titles.map((t) => (t === BOOTS.title ? 'cat-clo' : 'cat-hea')) })),
+    });
+    const res = await fileAmazonItemCharges(m.deps);
+    expect(m.deps.categorizeItems).toHaveBeenCalledWith('Amazon', [BOOTS.title, FISH.title], []);
+    expect(m.writes).toEqual(['split act-1 cat-clo=55.62,cat-hea=31.79']);
+    expect(res.filed[0].items).toHaveLength(2);
+  });
+
+  it('treats a rejecting model like one that is down: files what is remembered, keeps attempts', async () => {
+    const k2 = accountTxKey('sfin-1', 'TRN-2');
+    const k3 = accountTxKey('sfin-1', 'TRN-3');
+    const m = make({
+      uncategorized: vi.fn(async () => [
+        row(),
+        row({ activityId: 'act-2', notes: 'AMAZON MKTPL*CC2 · Amazon: items — Fish Oil · TRN-2', amountCents: 2914 }),
+        row({ activityId: 'act-3', notes: 'AMAZON MKTPL*DD3 · Amazon: items — Boots · TRN-3', amountCents: 5098 }),
+      ]),
+      ledger: vi.fn(async () => ({
+        ...ledgerWith([BOOTS]), ...ledgerWith([FISH], 2914, k2, '111-0000002-0000002'),
+        ...ledgerWith([{ ...BOOTS, title: 'Other Thing' }], 5098, k3, '111-0000003-0000003'),
+      })),
+      amazonFilings: vi.fn(async () => [{ text: FISH.title, categoryId: 'cat-hea' }]),
+      categorizeItems: vi.fn(async () => { throw new Error('host unreachable'); }),
+    });
+    m.setAttempts({ [k3]: 1 });
+    const res = await fileAmazonItemCharges(m.deps);
+    expect(m.deps.categorizeItems).toHaveBeenCalledTimes(1);
+    expect(res.filed.map((c) => c.activityId)).toEqual(['act-2']);
+    expect(res.waiting).toBe(2);
+    expect(m.attempts()).toEqual({ [k3]: 1 });
+    expect(m.deps.log).toHaveBeenCalledWith(expect.stringContaining('host unreachable'));
+  });
 });

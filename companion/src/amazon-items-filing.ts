@@ -145,10 +145,11 @@ export async function fileAmazonItemCharges(deps: AmazonItemsFilingDeps): Promis
     const nameById = new Map(categories.map((c) => [c.id, c.name]));
     const nameOf = (id: string) => nameById.get(id) ?? '';
 
-    // A charge may have consumed several orders; its items are all of theirs.
+    // A charge consumes every record of its order (ordered, shipped, ...), each listing the same items: take one
+    // record's, as the note does, or every item would count twice.
     const itemsByKey = new Map<string, AmazonItem[]>();
     for (const rec of Object.values(ledger)) {
-      if (rec.consumedBy && rec.items?.length) itemsByKey.set(rec.consumedBy, [...(itemsByKey.get(rec.consumedBy) ?? []), ...rec.items]);
+      if (rec.consumedBy && rec.items?.length && !itemsByKey.has(rec.consumedBy)) itemsByKey.set(rec.consumedBy, rec.items);
     }
     const remembered = (title: string): string | null => {
       for (const list of [amazonFilings, receiptFilings]) {
@@ -175,7 +176,14 @@ export async function fileAmazonItemCharges(deps: AmazonItemsFilingDeps): Promis
         if (model !== 'unknown') { out.waiting++; continue; }
         if ((attempts[txKey] ?? 0) >= AMAZON_ITEM_MAX_ATTEMPTS) { out.gaveUp++; continue; }
         const missing = categoryOf.flatMap((c, i) => (c === '' ? [i] : []));
-        const answer = await deps.categorizeItems('Amazon', missing.map((i) => items[i].title), amazonFilings);
+        let answer: Awaited<ReturnType<AmazonItemsFilingDeps['categorizeItems']>>;
+        try {
+          answer = await deps.categorizeItems('Amazon', missing.map((i) => items[i].title), amazonFilings);
+        } catch (err) {
+          // A host that rejects is a host that is down: latch, count nothing, keep filing what is remembered.
+          deps.log(`Amazon items: the model could not be asked: ${String(err)}`);
+          answer = { state: 'down', ids: [] };
+        }
         if (answer.state !== 'ok') { model = answer.state; out.waiting++; continue; }
         missing.forEach((i, k) => { if (nameById.has(answer.ids[k])) categoryOf[i] = answer.ids[k]; });
         if (categoryOf.includes('')) { attempts[txKey] = (attempts[txKey] ?? 0) + 1; continue; }
