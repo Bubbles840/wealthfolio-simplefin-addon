@@ -36,7 +36,7 @@ the same two services above, plus:
 |---|---|---|---|
 | **Your Wealthfolio instance** | Yes | Its password or API key, and the transactions being imported | Your existing activities and settings |
 | **Your mail provider, over IMAP** | No — only if you set up Amazon categorisation | Your mailbox host, username, and app password | Amazon order-confirmation emails |
-| **Your model host (Ollama or an OpenAI-compatible server)** | No — only if you set up the receipt reader | Its API key, if you set one, and each receipt photo you send the bot, its item names, your spending category names and paths, and the descriptions of up to 40 items you filed before (as examples) | What the receipt says, and a category for each item |
+| **Your model host (Ollama or an OpenAI-compatible server)** | No — only if you set up the receipt reader | Its API key, if you set one, and each receipt photo you send the bot, its item names, your spending category names and paths, and the descriptions of up to 40 items you filed before (as examples); with the Amazon card's model switch on, the item titles of your Amazon orders | What the receipt says, and a category for each item |
 | **Your Home Assistant** | No — only if you set up Home Assistant alerts | Each alert's title and message (which can name an account, a transaction's description and its amount), and with the notify service your long-lived access token | Only whether it accepted the alert |
 
 The mail host is whichever server you configure; this project does not choose
@@ -45,8 +45,11 @@ provider supports it, one scoped to mail only.
 
 **What the mailbox feature reads and keeps.** It searches for Amazon order
 emails, extracts the order total, date, and Amazon's own category label for
-the items, and stores those few fields locally so a matching bank charge can
-be labelled with the category. It does not read, store, or transmit unrelated
+the items (or, since Amazon's November 2026 emails name no category, each
+item's title, quantity and unit price), and stores those few fields locally so
+a matching bank charge can be labelled. With the Amazon card's model switch on,
+the item titles go to the receipt reader's model host (it may be Ollama or an
+OpenAI-compatible server), which you run. It does not read, store, or transmit unrelated
 mail, and message bodies are not retained. The records live in Wealthfolio's
 secret storage alongside your other settings, and are consumed once matched.
 
@@ -79,7 +82,9 @@ The receipt reader adds its own:
 the model host address, receipts waiting to be read or confirmed, and what it
 learned from receipts you filed (item names and their categories, the account
 each store's gift card goes to, tax rates, and a fingerprint of each receipt
-to flag the same one sent twice).
+to flag the same one sent twice). Amazon item filing adds the corrections you
+made in Telegram (item title and category, the newest 200) and, per charge, a
+count of model answers that could not be used.
 
 Nothing is stored anywhere else. Removing the addon and running **Reset** in
 Advanced clears all of it.

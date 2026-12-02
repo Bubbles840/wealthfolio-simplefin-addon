@@ -11,11 +11,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The receipt reader works with OpenAI-compatible model servers** (oMLX, LM
   Studio, llama.cpp, vLLM), with an optional API key, as well as Ollama. Needs a
   companion of this release.
+- **Amazon charges get their item names, and a category from the receipt reader's model (#96).** Since about
+  2026-11-17 Amazon's order and shipping emails name no category, so every one was "could not be read".
+  - The new emails are read: the order number, each item's full title, quantity and unit price, and the total. A
+    matched charge's note lists what was bought (`… · Amazon: items — <title> + <title> + 2 more`).
+  - With the receipt reader set up, its model picks each item's category (your corrections first) and the charge is
+    filed, split by item price when the package held several kinds of thing. The Amazon card's "Pick categories with
+    the receipt reader's model" switch turns this off.
+  - A Telegram message lists the charges where the model picked a category, each with a "Change $X" button. A Change
+    re-files the charge and is remembered for that item; when it can't move the charge (a smaller item in a charge
+    filed under its biggest item) it is only remembered.
+  - Every filing is in the change log. Undo and Redo (Telegram `/changes`) put the charge back as it was or file it
+    again, and undone charges are left alone.
+  - Update both halves (add-on and companion). The emails since about Nov 17 are still unread in the mailbox, so the
+    first sync reads them all; charges older than the sync's 14-day window then need one Telegram `/sync`.
 
 ### Fixed
 - **A receipt whose tax letter the model wrote into an amount is read.** A model
   can write a line's tax letter into its amount ("3.00-A") instead of its flag;
   the amount did not parse and the receipt was refused as unreadable.
+- **A copied "couldn't be read" sample no longer carries your first name, the delivery line or real order numbers.**
+  The "<name>, your package…" greeting, delivery lines written with a no-break space, a dash, a trailing link or a
+  country, and order numbers (now numbered stand-ins, the same within one email) are removed.
 
 ## [1.79.0] - 2026-11-27
 
