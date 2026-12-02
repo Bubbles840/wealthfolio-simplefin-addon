@@ -566,6 +566,52 @@ describe('runCompanionSync', () => {
     }
   });
 
+  it('skips the Amazon items sweep when amazon_config cannot be read, rather than reading the switch as on (#96)', async () => {
+    const at = new Date(2026, 10, 30, 8, 0, 0);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(at);
+    const { WealthfolioClient } = await import('./wealthfolio.js');
+    const original = vi.mocked(WealthfolioClient).getMockImplementation();
+    try {
+      const title = 'Snow Boots';
+      const secrets = new Map<string, string>([
+        ['simplefin_access_url', 'https://user:pass@bridge.simplefin.org/simplefin'],
+        ['account_mapping', JSON.stringify({ 'ACT-9c8d': 'wf-citi' })],
+        ['amazon_config', JSON.stringify({ itemCategoriesFromModel: false })],
+        ['amazon_order_ledger', JSON.stringify({ '111-0000001-0000001|shipped|5562': {
+          orderId: '111-0000001-0000001', kind: 'shipped', totalCents: 5562, itemCount: 1, labels: [],
+          items: [{ title, quantity: 1, unitCents: 5098 }], emailDate: '2026-11-27', consumedBy: 'ACT-9c8d\u0000TRN-1',
+        } })],
+      ]);
+      const client = new (WealthfolioClient as any)();
+      client.getAddonSecret = vi.fn(async (_a: string, key: string) => {
+        if (key === 'amazon_config') throw new Error('HTTP 500');
+        return secrets.get(key) ?? null;
+      });
+      client.setAddonSecret = vi.fn(async (_a: string, key: string, val: string) => { secrets.set(key, val); });
+      client.assignActivityCategory = vi.fn(async () => {});
+      vi.mocked(WealthfolioClient).mockImplementation(function () { return client; } as any);
+      vi.mocked(getNativeUncategorizedSpending).mockReturnValue([{
+        activityId: 'a1', wfAccountId: 'wf-citi', notes: 'AMAZON MKTPL*BB1 · Amazon: items — Snow Boots · TRN-1',
+        amountCents: 5562, date: '2026-11-28', accountName: 'Citi', direction: 'out', incomeEligible: false,
+      }] as any);
+      vi.mocked(getNativeSpendingCategories).mockReturnValue([{ id: 'cat-clo', name: 'Clothing', parentId: null, parentName: null }] as any);
+
+      await runCompanionSync();
+
+      // The model host is asked for its settings only when titles are about to go to it.
+      expect(client.getAddonSecret).not.toHaveBeenCalledWith('simplefin-sync', 'receipt_reader');
+      expect(client.assignActivityCategory).not.toHaveBeenCalled();
+      expect(secrets.has('amazon_item_attempts')).toBe(false);
+      expect(secrets.has('change_log.companion.2026-11')).toBe(false);
+    } finally {
+      vi.mocked(getNativeUncategorizedSpending).mockReturnValue([]);
+      vi.mocked(getNativeSpendingCategories).mockReturnValue([]);
+      vi.mocked(WealthfolioClient).mockImplementation(original!);
+      vi.useRealTimers();
+    }
+  });
+
   it('hands the sync a change-log sink, and logs the Amazon filing after it under the same run', async () => {
     const at = new Date(2026, 9, 12, 8, 0, 0);
     vi.useFakeTimers({ toFake: ['Date'] });

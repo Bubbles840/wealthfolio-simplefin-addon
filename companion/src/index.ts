@@ -927,7 +927,10 @@ async function fileAmazonItemsCharges(wfClient: WealthfolioClient, run?: string,
     'account_mapping',
   ) ?? {};
   const sfinOf = new Map(Object.entries(mapping).map(([sfin, wf]) => [wf, sfin]));
-  const secret = (key: string) => wfClient.getAddonSecret('simplefin-sync', key).catch(() => null);
+  // No `.catch`: a missing secret already reads null, so a rejection is a real failure. Reading it as "absent" would
+  // turn the model switch on, ignore the person's corrections, or overwrite the real attempt counts; the filer's
+  // outer catch skips the sweep instead and the next sync retries.
+  const secret = (key: string) => wfClient.getAddonSecret('simplefin-sync', key);
   const changes: ChangeDraft[] = [];
   const res = await fileAmazonItemCharges({
     uncategorized: async () => getNativeUncategorizedSpending(dbPath, from, to),

@@ -4,12 +4,11 @@
  * What the Amazon items filer and its Telegram menu need of the companion's client and database (#96): the writer
  * that files a charge, and the live read of how a charge is filed right now.
  */
+import { SPENDING_TAXONOMY_ID } from '../../shared/cash-flow-bucket.js';
 import type { ItemFilingSide } from '../../shared/change-entries.js';
 import type { SplitLine } from '../../shared/receipt-flow.js';
 import type { ItemFilingWriter } from './amazon-items-filing.js';
 import type { WealthfolioClient } from './wealthfolio.js';
-
-const SPENDING_TAXONOMY_ID = 'spending_categories';
 
 export function amazonItemsWriter(client: Pick<WealthfolioClient, 'assignActivityCategory' | 'replaceActivitySplits' | 'clearActivitySplits'>): ItemFilingWriter {
   return {
