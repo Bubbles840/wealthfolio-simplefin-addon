@@ -158,7 +158,22 @@ export function rateBasisPoints(value: string | null | undefined): number | null
  * the model's label for it is not. The pattern is looked for in the item-number
  * field too, where a model sometimes puts it.
  */
-function asDiscount(line: TranscriptLine): TranscriptLine {
+/**
+ * The line with a tax letter a model wrote INTO the amount ("3.00-A",
+ * "14.99 A") moved to the flag field, where the prompt asks for it, next to
+ * any letter the model already gave there (flags are matched letter by
+ * letter). Without this the amount does not parse.
+ */
+function withAmountFlag(line: TranscriptLine): TranscriptLine {
+  const m = /^(.*\d)\s*(-?)\s*([A-Za-z])$/.exec(String(line.amount ?? '').trim());
+  if (!m) return line;
+  const flag = (line.flag ?? '').trim();
+  const letter = m[3].toUpperCase();
+  return { ...line, amount: `${m[1]}${m[2]}`, flag: flag.toUpperCase().includes(letter) ? flag : `${flag}${letter}` };
+}
+
+function asDiscount(raw: TranscriptLine): TranscriptLine {
+  const line = withAmountFlag(raw);
   const pattern = /^\s*(?:\d+\s*)?\/\s*(\d+)\s*$/;
   const m = pattern.exec(line.text ?? '') ?? pattern.exec(line.number ?? '');
   return m ? { ...line, kind: 'discount', appliesTo: m[1] } : line;
