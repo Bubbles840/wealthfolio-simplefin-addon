@@ -203,7 +203,7 @@ import { companionRuleFiledCount, companionUndoIo } from './change-undo-host.js'
 import { runChangeUndo, type UndoOutcome } from '../../shared/change-undo-run.js';
 import type { ChangeLogRead } from '../../shared/change-log.js';
 import { isChangeLogPartial } from '../../shared/change-view.js';
-import type { ChangeDraft } from '../../shared/change-entries.js';
+import type { ChangeDraft, ItemFilingSide } from '../../shared/change-entries.js';
 import { createTransferLearning, type TransferLearning } from './transfer-learning.js';
 import type { CategorizeController, CategorizeDeps } from './categorize.js';
 import { AMAZON_MAIL_STATUS_SECRET_KEY, AMAZON_MAIL_SAMPLES_SECRET_KEY, UNCATEGORIZED_STATUS_SECRET_KEY, POOL_STATUS_SECRET_KEY, VENMO_MAIL_SAMPLES_SECRET_KEY, type AmazonMailStatus, type AmazonMailSamples, type VenmoMailSamples } from '../../shared/status-keys.js';
@@ -911,6 +911,16 @@ async function fileAmazonLabelledCharges(wfClient: WealthfolioClient, run?: stri
   }
 }
 
+/** How an Amazon item charge is filed right now (#96): read live by the filer just before it writes, and by the menu's
+ *  Change, so neither writes over a category the person set since. */
+function liveItemFiling(wfClient: WealthfolioClient, activityId: string): Promise<ItemFilingSide | undefined> {
+  return readCurrentItemFiling({
+    splits: (id) => getNativeActivitySplits(wealthfolioDbPath(), id),
+    assignments: (id) => wfClient.getActivityAssignments(id),
+    categoryNames: () => getNativeSpendingCategories(wealthfolioDbPath()),
+  }, activityId);
+}
+
 /**
  * Files Amazon charges from the item names in their order emails (#96), right after the label filer: the same 60-day
  * window and queries, the same run. A charge the label filer just categorised no longer comes back from the
@@ -945,6 +955,7 @@ async function fileAmazonItemsCharges(wfClient: WealthfolioClient, run?: string,
     // Built only when asked: a sweep with nothing to categorise never touches the model host.
     categorizeItems: (store, titles, extra) => (sharedReceiptHost ??= buildReceiptHost(wfClient)).categorizeItems(store, titles, extra),
     wf: amazonItemsWriter(wfClient),
+    currentFiling: (activityId) => liveItemFiling(wfClient, activityId),
     sfinAccountOf: (wfAccountId) => sfinOf.get(wfAccountId),
     noAutoFile: (txKey) => hasTxOverride(overrides, txKey, 'noAutoFile'),
     record: (draft) => changes.push(draft),
@@ -4462,11 +4473,7 @@ export function buildTelegramListenerDeps(wfClient: WealthfolioClient): Telegram
     categories: async () => withoutSyncBookkeeping(getNativeSpendingCategories(wealthfolioDbPath()))
       .map((c) => ({ id: c.id, name: c.name, parentId: c.parentId })),
     wf: amazonItemsWriter(wfClient),
-    currentFiling: (activityId) => readCurrentItemFiling({
-      splits: (id) => getNativeActivitySplits(wealthfolioDbPath(), id),
-      assignments: (id) => wfClient.getActivityAssignments(id),
-      categoryNames: () => getNativeSpendingCategories(wealthfolioDbPath()),
-    }, activityId),
+    currentFiling: (activityId) => liveItemFiling(wfClient, activityId),
     remember: async (filing) => {
       const list = parseAmazonItemFilings(await wfClient.getAddonSecret('simplefin-sync', AMAZON_ITEM_FILINGS_SECRET_KEY));
       await wfClient.setAddonSecret('simplefin-sync', AMAZON_ITEM_FILINGS_SECRET_KEY, JSON.stringify(withAmazonItemFiling(list, filing)));

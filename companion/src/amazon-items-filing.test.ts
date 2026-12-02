@@ -1,10 +1,12 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { AmazonItem } from '../../shared/amazon.js';
 import type { AmazonLedger } from '../../shared/amazon-ledger.js';
-import type { ChangeDraft } from '../../shared/change-entries.js';
+import type { ChangeDraft, ItemFilingSide } from '../../shared/change-entries.js';
 import { accountTxKey } from '../../shared/transfers.js';
 import type { AmazonFilingRow } from './amazon-filing.js';
-import { fileAmazonItemCharges, itemFilingFor, type AmazonItemsFilingDeps } from './amazon-items-filing.js';
+import {
+  AMAZON_ITEM_MODEL_CHARGES_PER_SWEEP, fileAmazonItemCharges, itemFilingFor, type AmazonItemsFilingDeps,
+} from './amazon-items-filing.js';
 
 const KEY = accountTxKey('sfin-1', 'TRN-1');
 const BOOTS: AmazonItem = { title: "Lands' End Waterproof Insulated Womens Snow Boots, Winter Boots for Women, Black Zip Up, 6.5 Medium", quantity: 1, unitCents: 5098 };
@@ -43,6 +45,8 @@ function make(over: Partial<AmazonItemsFilingDeps> = {}) {
       replaceSplits: vi.fn(async (id: string, lines) => { writes.push(`split ${id} ${lines.map((l) => `${l.categoryId}=${l.amount}`).join(',')}`); }),
       clearSplits: vi.fn(async (id: string) => { writes.push(`clear ${id}`); }),
     },
+    // Unchanged since the sweep read the rows: an uncategorised charge reads back as no filing.
+    currentFiling: vi.fn(async (): Promise<ItemFilingSide | undefined> => null),
     sfinAccountOf: (wf) => (wf === 'wf-card' ? 'sfin-1' : undefined),
     noAutoFile: () => false,
     record: (d) => { recorded.push(d); },
@@ -138,6 +142,7 @@ describe('fileAmazonItemCharges', () => {
     const m = make({
       uncategorized: vi.fn(async () => []),
       ruleCategorized: vi.fn(async () => [row({ categoryId: 'cat-sho', categoryName: 'Shopping' })]),
+      currentFiling: vi.fn(async () => ({ categoryId: 'cat-sho', categoryName: 'Shopping' })),
     });
     await fileAmazonItemCharges(m.deps);
     expect(m.writes).toEqual(['assign act-1 cat-clo']);
@@ -175,6 +180,14 @@ describe('fileAmazonItemCharges', () => {
     expect(await fileAmazonItemCharges(m.deps)).toEqual({ filed: [], waiting: 2, gaveUp: 0 });
     expect(m.deps.categorizeItems).toHaveBeenCalledTimes(1);
     expect(m.attempts()).toEqual({});
+  });
+
+  it('keeps a stored attempt count through a sweep where the model is down', async () => {
+    const m = make({ categorizeItems: vi.fn(async () => ({ state: 'down' as const, ids: [] })) });
+    m.setAttempts({ [KEY]: 2 });
+    expect(await fileAmazonItemCharges(m.deps)).toEqual({ filed: [], waiting: 1, gaveUp: 0 });
+    expect(m.attempts()).toEqual({ [KEY]: 2 });
+    expect(m.deps.writeAttempts).not.toHaveBeenCalled();
   });
 
   it("keeps the model out of it when the Amazon card's switch is off, but still files remembered items", async () => {
@@ -266,5 +279,66 @@ describe('fileAmazonItemCharges', () => {
     expect(res.waiting).toBe(2);
     expect(m.attempts()).toEqual({ [k3]: 1 });
     expect(m.deps.log).toHaveBeenCalledWith(expect.stringContaining('host unreachable'));
+  });
+
+  it('leaves a charge whose filing changed while the model was asked: nothing written, recorded or counted', async () => {
+    const byHand = { categoryId: 'cat-hea', categoryName: 'Health' };
+    const ruleRow = row({ categoryId: 'cat-sho', categoryName: 'Shopping' });
+    const cases: Array<{ name: string; rows: Partial<AmazonItemsFilingDeps>; live: () => Promise<ItemFilingSide | undefined> }> = [
+      { name: 'set by hand', rows: {}, live: async () => byHand },
+      { name: 'unreadable', rows: {}, live: async () => undefined },
+      { name: 'read failed', rows: {}, live: async () => { throw new Error('db locked'); } },
+      { name: 'rule category replaced by hand', rows: { uncategorized: vi.fn(async () => []), ruleCategorized: vi.fn(async () => [ruleRow]) }, live: async () => byHand },
+      { name: 'rule category cleared', rows: { uncategorized: vi.fn(async () => []), ruleCategorized: vi.fn(async () => [ruleRow]) }, live: async () => null },
+      { name: 'split by a receipt', rows: {}, live: async () => ({ lines: [{ categoryId: 'cat-clo', categoryName: 'Clothing', cents: 5562 }] }) },
+    ];
+    for (const c of cases) {
+      let changed = false;
+      const m = make({
+        ...c.rows,
+        // The person files the charge while the model is thinking: the sweep's rows are already read.
+        categorizeItems: vi.fn(async (_s: string, titles: string[]) => { changed = true; return { state: 'ok' as const, ids: titles.map(() => 'cat-clo') }; }),
+        currentFiling: vi.fn(async () => (changed ? c.live() : null)),
+      });
+      m.setAttempts({ [KEY]: 1 });
+      expect(await fileAmazonItemCharges(m.deps), c.name).toEqual({ filed: [], waiting: 0, gaveUp: 0 });
+      expect(m.deps.currentFiling, c.name).toHaveBeenCalledWith('act-1');
+      expect(m.writes, c.name).toEqual([]);
+      expect(m.recorded, c.name).toEqual([]);
+      expect(m.attempts(), c.name).toEqual({ [KEY]: 1 });
+      expect(m.deps.log, c.name).toHaveBeenCalledWith(expect.stringContaining('act-1'));
+    }
+  });
+
+  it("files a rule's charge whose live filing reads back the same as the swept one, whatever the category is called now", async () => {
+    const m = make({
+      uncategorized: vi.fn(async () => []),
+      ruleCategorized: vi.fn(async () => [row({ categoryId: 'cat-sho', categoryName: 'Shopping' })]),
+      // A rename since the sweep read the row is not a change of filing.
+      currentFiling: vi.fn(async () => ({ categoryId: 'cat-sho', categoryName: 'Online Shopping' })),
+    });
+    await fileAmazonItemCharges(m.deps);
+    expect(m.writes).toEqual(['assign act-1 cat-clo']);
+  });
+
+  it(`asks the model about at most ${AMAZON_ITEM_MODEL_CHARGES_PER_SWEEP} charges a sweep; the rest wait, uncounted, and remembered ones still file`, async () => {
+    const n = AMAZON_ITEM_MODEL_CHARGES_PER_SWEEP + 2;
+    const thing = (i: number): AmazonItem => ({ title: `Thing ${i}`, quantity: 1, unitCents: 1000 });
+    const rows = Array.from({ length: n + 1 }, (_, i) => row({ activityId: `act-${i}`, notes: `AMAZON MKTPL*${i} · Amazon: items — Thing ${i} · TRN-${i}`, amountCents: 1070 }));
+    const ledger = Object.assign({}, ...rows.map((_, i) => ledgerWith([thing(i)], 1070, accountTxKey('sfin-1', `TRN-${i}`), `111-0000000-${String(i).padStart(7, '0')}`)));
+    const m = make({
+      uncategorized: vi.fn(async () => rows),
+      ledger: vi.fn(async () => ledger),
+      // The last charge's item is remembered: no model needed, so the cap does not hold it back.
+      amazonFilings: vi.fn(async () => [{ text: `Thing ${n}`, categoryId: 'cat-sho' }]),
+    });
+    m.setAttempts({ [accountTxKey('sfin-1', `TRN-${n - 1}`)]: 1 });
+    const res = await fileAmazonItemCharges(m.deps);
+    expect(m.deps.categorizeItems).toHaveBeenCalledTimes(AMAZON_ITEM_MODEL_CHARGES_PER_SWEEP);
+    expect(res.filed.map((c) => c.activityId)).toEqual([
+      ...Array.from({ length: AMAZON_ITEM_MODEL_CHARGES_PER_SWEEP }, (_, i) => `act-${i}`), `act-${n}`,
+    ]);
+    expect(res.waiting).toBe(2);
+    expect(m.attempts()).toEqual({ [accountTxKey('sfin-1', `TRN-${n - 1}`)]: 1 });
   });
 });

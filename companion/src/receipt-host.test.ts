@@ -622,6 +622,38 @@ describe('categorizeItems (Amazon items, #96)', () => {
     h.set({ categories: ['not_a_key'] });
     expect(await h.host.categorizeItems('Amazon', ['Desk Lamp'], [])).toEqual({ state: 'ok', ids: [NO_CATEGORY] });
   });
+
+  // The model list answers, but the call itself fails: an unpulled model (404), a server error, a hung host. None of
+  // those is an answer, so none may count an attempt against the charge (spec §3: "off or down: left and retried").
+  it.each([
+    ['a server error (500)', () => new Response('boom', { status: 500 })],
+    ['a model that is not pulled (404)', () => new Response('model "m" not found', { status: 404 })],
+    ['a call that times out', () => { throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }); }],
+  ])("is 'down', not unusable, on %s while the model list answers", async (_name, chat) => {
+    const h = harness();
+    const asked: string[] = [];
+    const host = createReceiptHost({ ...h.deps, fetchImpl: (async (url: string, init?: RequestInit) => {
+      asked.push(String(url));
+      if (String(url).endsWith('/api/chat')) return chat();
+      return h.deps.fetchImpl(url, init);
+    }) as unknown as typeof fetch });
+    expect(await host.categorizeItems('Amazon', ['Desk Lamp'], [])).toEqual({ state: 'down', ids: [] });
+    expect(asked.filter((u) => u.endsWith('/api/chat'))).toHaveLength(1);
+  });
+
+  it('keeps the remembered categories on a photo when the model call fails', async () => {
+    // The receipt reader's own path still swallows a failed call: what it remembers is proposed, the rest left to pick.
+    const h = harness();
+    const fetchImpl = h.deps.fetchImpl;
+    h.deps.fetchImpl = (async (url: string, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (body?.format?.properties?.categories) return new Response('boom', { status: 500 });
+      return fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    h.secrets.set(RECEIPT_STATE_SECRET_KEY, JSON.stringify({ filings: [{ text: 'BREAD', categoryId: 'c-gro' }] }));
+    await proposed(h);
+    expect(state(h).proposals[0].items.map((i) => i.categoryId)).toEqual(['c-gro', NO_CATEGORY]);
+  });
 });
 
 describe('an OpenAI-compatible host', () => {

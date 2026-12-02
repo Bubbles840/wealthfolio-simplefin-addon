@@ -19,7 +19,7 @@ import type { ItemFiling } from '../../shared/receipt-categories.js';
 import { RECEIPT_PAGE_SIZE, type ReceiptCategory } from '../../shared/receipt-flow.js';
 import { escapeMarkdown, type InlineKeyboard } from '../../shared/telegram.js';
 import {
-  applyItemFiling, itemFilingFor, itemsFiledDraft, type AmazonItemsCharge, type ItemFilingWriter,
+  applyItemFiling, filingKey, itemFilingFor, itemsFiledDraft, type AmazonItemsCharge, type ItemFilingWriter,
 } from './amazon-items-filing.js';
 
 export const AMAZON_ITEMS_CALLBACK_PREFIX = `${MENU_CALLBACK_PREFIX}ai:`;
@@ -80,13 +80,6 @@ function noticeText(charges: readonly AmazonItemsCharge[], header: string): stri
 export function amazonItemsNoticeText(filed: readonly AmazonItemsCharge[]): string | null {
   const shown = filed.filter((c) => c.fromModel);
   return shown.length === 0 ? null : noticeText(shown, '*Amazon charges filed*');
-}
-
-/** Same filing, ignoring names and line order: one category by id, a split by its (category, cents) pairs. */
-function filingKey(f: ItemFilingSide): string {
-  if (f === null) return 'none';
-  if ('lines' in f) return `split:${f.lines.map((l) => `${l.categoryId}=${l.cents}`).sort().join(',')}`;
-  return f.categoryId ? `one:${f.categoryId}` : 'none';
 }
 
 /** The charges one message shows; a tap on any of them redraws all of them. */

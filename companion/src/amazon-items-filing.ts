@@ -13,7 +13,12 @@
  * otherwise the most expensive line's category takes it.
  *
  * An unusable model answer is counted per tx key (3 max, then the person is left to it). A model that is off or down
- * counts nothing and the sweep stops asking — the charge simply waits for the next sync.
+ * counts nothing and the sweep stops asking — the charge simply waits for the next sync. At most
+ * AMAZON_ITEM_MODEL_CHARGES_PER_SWEEP charges are asked of the model in one sweep, so a backlog (the first sync after a
+ * deploy) spreads over several syncs instead of holding one for many minutes.
+ *
+ * The model can take minutes, so the person may file a charge while the sweep waits on it: just before writing, the
+ * charge's live filing is read again, and a charge that no longer reads as it did when the sweep began is left alone.
  */
 import { AMAZON_ITEM_MAX_ATTEMPTS } from '../../shared/amazon-item-filings.js';
 import type { AmazonMailConfig } from '../../shared/amazon-config.js';
@@ -31,6 +36,8 @@ import type { AmazonFilingRow } from './amazon-filing.js';
 
 /** Item prices must cover this share of the charge (and not exceed it) to split by them. */
 export const USABLE_PRICE_FLOOR = 0.75;
+/** Charges asked of the model in one sweep; the rest wait for the next sync, counting no attempt. */
+export const AMAZON_ITEM_MODEL_CHARGES_PER_SWEEP = 10;
 
 export type AmazonItemsFiling = Exclude<ItemFilingSide, null>;
 
@@ -71,6 +78,8 @@ export interface AmazonItemsFilingDeps {
   writeAttempts(next: Record<string, number>): Promise<void>;
   categorizeItems(store: string, titles: string[], extraFilings: readonly ItemFiling[]): Promise<{ state: 'off' | 'down' | 'ok'; ids: string[] }>;
   wf: ItemFilingWriter;
+  /** The charge's filing as Wealthfolio has it right now; undefined = could not be read. */
+  currentFiling(activityId: string): Promise<ItemFilingSide | undefined>;
   sfinAccountOf(wfAccountId: string): string | undefined;
   noAutoFile(txKey: string): boolean;
   record(draft: ChangeDraft): void;
@@ -97,6 +106,13 @@ export function itemFilingFor(
   let biggest = 0;
   items.forEach((_, i) => { if (weight(i) > weight(biggest)) biggest = i; });
   return single(categoryOf[biggest]);
+}
+
+/** Same filing, ignoring names and line order: one category by id, a split by its (category, cents) pairs. */
+export function filingKey(f: ItemFilingSide): string {
+  if (f === null) return 'none';
+  if ('lines' in f) return `split:${f.lines.map((l) => `${l.categoryId}=${l.cents}`).sort().join(',')}`;
+  return f.categoryId ? `one:${f.categoryId}` : 'none';
 }
 
 export function itemSplitLines(
@@ -159,6 +175,7 @@ export async function fileAmazonItemCharges(deps: AmazonItemsFilingDeps): Promis
       return null;
     };
     let model: 'unknown' | 'off' | 'down' = config?.itemCategoriesFromModel === false ? 'off' : 'unknown';
+    let asked = 0;
 
     for (const row of byId.values()) {
       const sfinId = row.wfAccountId ? deps.sfinAccountOf(row.wfAccountId) : undefined;
@@ -175,6 +192,8 @@ export async function fileAmazonItemCharges(deps: AmazonItemsFilingDeps): Promis
       if (categoryOf.includes('')) {
         if (model !== 'unknown') { out.waiting++; continue; }
         if ((attempts[txKey] ?? 0) >= AMAZON_ITEM_MAX_ATTEMPTS) { out.gaveUp++; continue; }
+        if (asked >= AMAZON_ITEM_MODEL_CHARGES_PER_SWEEP) { out.waiting++; continue; }
+        asked++;
         const missing = categoryOf.flatMap((c, i) => (c === '' ? [i] : []));
         let answer: Awaited<ReturnType<AmazonItemsFilingDeps['categorizeItems']>>;
         try {
@@ -192,6 +211,15 @@ export async function fileAmazonItemCharges(deps: AmazonItemsFilingDeps): Promis
 
       const filing = itemFilingFor(items, categoryOf, row.amountCents ?? 0, nameOf);
       const before: ItemFilingSide = row.categoryId ? { categoryId: row.categoryId, categoryName: row.categoryName ?? '' } : null;
+      // The rows were read before the model was asked, minutes ago perhaps: a category the person set (or a receipt's
+      // split) since then is theirs, and writing over it would also record a wrong "before" for Undo. Left alone with
+      // no attempt counted; a filing that could not be read is tried again next sync.
+      let live: ItemFilingSide | undefined;
+      try { live = await deps.currentFiling(row.activityId); } catch (err) { deps.log(`Amazon items: could not read ${row.activityId}: ${String(err)}`); }
+      if (live === undefined || filingKey(live) !== filingKey(before)) {
+        deps.log(`Amazon items: left ${row.activityId}; its category changed during the sweep or could not be read.`);
+        continue;
+      }
       try {
         await applyItemFiling(deps.wf, row.activityId, before, filing, items, categoryOf);
       } catch (err) {
