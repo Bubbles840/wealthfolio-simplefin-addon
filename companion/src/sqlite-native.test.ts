@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { neutralAdjustmentFields } from '../../shared/sync-core.js';
 import { getNativeRuleCategorizedAmazonRows, getNativeWealthfolioSpending, getNativeWealthfolioSpendingBetween, getNativeWealthfolioBudgets, getNativeWealthfolioTopSpending,
-  getNativeAccountBalances, nativeDbUris, getNativeUncategorizedSpendingTotal, getNativeUncategorizedSpending, getNativeCategoryCatalog, getNativeSubcategorySpending, getNativeSpendingCategories, getNativeCategorizedSpending, getNativeAccountIds } from './sqlite-native.js';
+  getNativeAccountBalances, nativeDbUris, getNativeUncategorizedSpendingTotal, getNativeUncategorizedSpending, getNativeCategoryCatalog, getNativeSubcategorySpending, getNativeSpendingCategories, getNativeCategorizedSpending, getNativeAccountIds, getNativeActivitySplits } from './sqlite-native.js';
 import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
@@ -2075,5 +2075,39 @@ describe('getNativeFeeReversalRows (#79)', () => {
 
   it('reads nothing without a database', () => {
     expect(getNativeFeeReversalRows('/nonexistent/wealthfolio.db', '2026-08-20', '2026-11-19')).toEqual([]);
+  });
+});
+
+describe('getNativeActivitySplits (#96)', () => {
+  it("reads one activity's split lines in their order, in cents", () => {
+    const { path, cleanup } = makeTestDb();
+    try {
+      const db = new DatabaseSync(path);
+      db.exec(`INSERT INTO spending_activity_splits (id, activity_id, taxonomy_id, category_id, amount, sort_order) VALUES
+        ('s2', 'act-1', 'spending_categories', 'cat-hea', '31.79', 1),
+        ('s1', 'act-1', 'spending_categories', 'cat-clo', '55.62', 0),
+        ('s3', 'act-2', 'spending_categories', 'cat-clo', '9.99', 0);`);
+      db.close();
+      expect(getNativeActivitySplits(path, 'act-1')).toEqual([
+        { taxonomyId: 'spending_categories', categoryId: 'cat-clo', cents: 5562 },
+        { taxonomyId: 'spending_categories', categoryId: 'cat-hea', cents: 3179 },
+      ]);
+      expect(getNativeActivitySplits(path, "x' OR '1'='1")).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('reads none from a database before split lines, and null without a database', () => {
+    const { path, cleanup } = makeTestDb();
+    try {
+      const db = new DatabaseSync(path);
+      db.exec('DROP TABLE spending_activity_splits;');
+      db.close();
+      expect(getNativeActivitySplits(path, 'act-1')).toEqual([]);
+      expect(getNativeActivitySplits('/nope/wealthfolio.db', 'act-1')).toBeNull();
+    } finally {
+      cleanup();
+    }
   });
 });

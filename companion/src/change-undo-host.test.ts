@@ -156,4 +156,17 @@ describe('companionUndoIo', () => {
     const filing = stampChange(categoryFiledChange({ actor: 'you', activityId: 'a', description: 'X', before: null, after: { categoryId: 'c', categoryName: 'G' } }), 'companion', NOW);
     expect(companionRuleFiledCount('/nope.db', filing)).toBeNull();
   });
+
+  it('lends the runner split lines from the database and the two split writes (#96)', async () => {
+    const c = client() as ReturnType<typeof client> & { replaceActivitySplits: ReturnType<typeof vi.fn>; clearActivitySplits: ReturnType<typeof vi.fn> };
+    c.replaceActivitySplits = vi.fn(async () => {});
+    c.clearActivitySplits = vi.fn(async () => {});
+    const io = companionUndoIo(c, '/nope.db', createFakeHost().host);
+    await io.categories!.clearSplits!('act-1');
+    await io.categories!.replaceSplits!('act-1', [{ taxonomyId: 'spending_categories', categoryId: 'c', amount: '1.00', note: null, sortOrder: 0 }]);
+    expect(c.clearActivitySplits).toHaveBeenCalledWith('act-1');
+    expect(c.replaceActivitySplits).toHaveBeenCalledWith('act-1', [{ taxonomyId: 'spending_categories', categoryId: 'c', amount: '1.00', note: null, sortOrder: 0 }]);
+    // No database: the lines cannot be read, so the Undo says it couldn't reach Wealthfolio.
+    await expect(io.categories!.splits!('act-1')).rejects.toThrow();
+  });
 });

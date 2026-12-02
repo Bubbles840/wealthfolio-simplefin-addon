@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
-  amazonLabelChange, balanceCorrectionChange, categoryFiledChange, categoryRuleCreatedChange, duplicateRemovedChange,
+  amazonItemsFiledChange, amazonLabelChange, balanceCorrectionChange, categoryFiledChange, categoryRuleCreatedChange, duplicateRemovedChange,
   importChange, mappingRuleCreatedChange, stampChange, transferLinkChange, venmoNoteChange, type ChangeDraft, type ChangeEntry,
 } from './change-entries.js';
+import { AMAZON_ITEM_FILINGS_SECRET_KEY } from './amazon-item-filings.js';
 import type { ChangeLogItem } from './change-log.js';
 import {
   UNDO_EXACT_COPY, UNDO_FROM_TELEGRAM, UNDO_LINKED_REFUSAL, UNDO_MAYBE_LINKED, UNDO_UNREACHABLE, UNDO_UPDATE_ADDON, UNDO_UPDATE_COMPANION,
@@ -590,5 +591,43 @@ describe('runChangeUndo', () => {
       expect(h.log).toHaveLength(1);
       expect(await h.undo(imported, 'redo')).toMatchObject({ ok: true });
     });
+  });
+  it('undoes an Amazon item Change end to end: the split back, noAutoFile set, the correction forgotten (#96)', async () => {
+    const calls: string[] = [];
+    const change = stampChange(amazonItemsFiledChange({
+      actor: 'you', account: CHECKING, txKey: KEY, activityId: 'act-amz', description: 'AMAZON MKTPL*CC2', amountCents: -8741,
+      itemsNote: 'Boots + Fish Oil',
+      before: { lines: [{ categoryId: 'cat-clo', categoryName: 'Clothing', cents: 5562 }, { categoryId: 'cat-hea', categoryName: 'Health', cents: 3179 }] },
+      after: { categoryId: 'cat-clo', categoryName: 'Clothing' }, correction: { text: 'Fish Oil', categoryId: 'cat-clo' },
+    }), 'companion', NOW);
+    const h = harness(seedWith([]), {
+      [AMAZON_ITEM_FILINGS_SECRET_KEY]: JSON.stringify([{ text: 'Boots', categoryId: 'cat-clo' }, { text: 'Fish Oil', categoryId: 'cat-clo' }]),
+    }, {
+      categories: {
+        assignments: async () => [{ taxonomyId: 'spending_categories', categoryId: 'cat-clo' }],
+        assign: async () => { calls.push('assign'); },
+        unassign: async () => { calls.push('unassign'); },
+        splits: async () => [],
+        clearSplits: async () => { calls.push('clear'); },
+        replaceSplits: async (id, lines) => { calls.push(`replace ${id} ${lines.map((l) => `${l.categoryId}=${l.amount}:${l.sortOrder}`).join(',')}`); },
+      },
+    });
+    expect(await h.undo(change, 'undo')).toEqual({ ok: true, message: 'Undone — split: Clothing $55.62, Health $31.79.', needsSync: false });
+    expect(calls).toEqual(['replace act-amz cat-clo=55.62:0,cat-hea=31.79:1']);
+    expect(hasTxOverride(h.overrides(), KEY, 'noAutoFile')).toBe(true);
+    expect(JSON.parse(h.data.get(AMAZON_ITEM_FILINGS_SECRET_KEY)!)).toEqual([{ text: 'Boots', categoryId: 'cat-clo' }]);
+    expect(h.log[0].reverses).toEqual({ id: change.id, op: 'undo' });
+  });
+
+  it("refuses an Amazon item filing on a host that can't read split lines, and writes nothing (#96)", async () => {
+    const filing = stampChange(amazonItemsFiledChange({
+      actor: 'auto', account: CHECKING, txKey: KEY, activityId: 'act-amz', description: 'AMAZON MKTPL*BB1', amountCents: -5562,
+      itemsNote: 'Boots', before: null, after: { categoryId: 'cat-clo', categoryName: 'Clothing' },
+    }), 'companion', NOW);
+    const h = harness(seedWith([]), {}, {
+      categories: { assignments: async () => [{ taxonomyId: 'spending_categories', categoryId: 'cat-clo' }], assign: async () => {}, unassign: async () => {} },
+    });
+    expect(await h.undo(filing, 'undo')).toEqual({ ok: false, message: "This change can't be undone." });
+    expect(h.set).not.toHaveBeenCalled();
   });
 });

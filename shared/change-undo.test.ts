@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  amazonLabelChange, balanceCorrectionChange, bankUpdateChange, categoryFiledChange, categoryRuleCreatedChange,
+  amazonItemsFiledChange, amazonLabelChange, balanceCorrectionChange, bankUpdateChange, categoryFiledChange, categoryRuleCreatedChange,
   duplicateRemovedChange, importChange, mappingRuleCreatedChange, openingBalanceFiledChange, reversalChange,
   stampChange, startingBalanceChange, startingBalanceMovedChange, startingBalanceRemovedChange, transferLinkChange, transferTypeChange, venmoNoteChange,
   type ChangeDraft, type ChangeEntry,
@@ -8,7 +8,7 @@ import {
 import type { ChangeLogItem } from './change-log.js';
 import { txIdFromComment } from './sync-core.js';
 import {
-  currentRowId, currentRuleId, latestReversal, planChangeUndo, REDO_FROM_TELEGRAM, undoAvailability, undoChangedSince,
+  COMPANION_ONLY_KINDS, currentRowId, currentRuleId, latestReversal, planChangeUndo, REDO_FROM_TELEGRAM, undoAvailability, undoChangedSince,
   UNDO_ALREADY_UNDONE, UNDO_EXACT_COPY, UNDO_FROM_TELEGRAM, UNDO_LINKED_REFUSAL, UNDO_MAYBE_LINKED, UNDO_NO_KEY, UNDO_NOT_POSSIBLE,
   UNDO_NOT_UNDONE, UNDO_UPDATE_ADDON, UNDO_UPDATE_COMPANION, addonGateCovers, type UndoDecision, type UndoPlan, type UndoRow, type UndoState,
 } from './change-undo.js';
@@ -591,5 +591,69 @@ describe('every undoable kind has a planner', () => {
       entry(mappingRuleCreatedChange({ rule: { pattern: 'P', matchType: 'contains', activityType: 'TRANSFER_OUT' } })),
     ];
     for (const e of entries) expect(reason(planChangeUndo(e, 'undo', state, { latest: null }))).not.toBe(UNDO_NOT_POSSIBLE);
+  });
+});
+
+describe('amazon-items-filed (#96)', () => {
+  const SPLIT = { lines: [{ categoryId: 'cat-clo', categoryName: 'Clothing', cents: 5562 }, { categoryId: 'cat-hea', categoryName: 'Health', cents: 3179 }] };
+  const facts = { account: CARD, txKey: CARD_KEY, activityId: 'act-amz', description: 'AMAZON MKTPL*CC2', amountCents: -8741, itemsNote: 'Boots + Fish Oil' };
+  const autoSplit = entry(amazonItemsFiledChange({ ...facts, actor: 'auto', before: null, after: SPLIT }));
+  const autoOne = entry(amazonItemsFiledChange({ ...facts, actor: 'auto', before: { categoryId: 'cat-on', categoryName: 'Online Shopping' }, after: { categoryId: 'cat-clo', categoryName: 'Clothing' } }));
+  const change = entry(amazonItemsFiledChange({
+    ...facts, actor: 'you', before: SPLIT, after: { categoryId: 'cat-clo', categoryName: 'Clothing' },
+    correction: { text: 'Nature Made Fish Oil', categoryId: 'cat-clo' },
+  }));
+  const spending = (categoryId: string) => [{ taxonomyId: 'spending_categories', categoryId }];
+  const lines = (...ls: Array<[string, number]>) => ls.map(([categoryId, cents]) => ({ taxonomyId: 'spending_categories', categoryId, cents }));
+
+  it('undoes an automatic split: noAutoFile, then the split off', () => {
+    const p = ok(planChangeUndo(autoSplit, 'undo', { assignments: [], splits: lines(['cat-hea', 3179], ['cat-clo', 5562]) }, { latest: null }));
+    expect(p.steps).toEqual([
+      { do: 'set-tx', txKey: CARD_KEY, flag: 'noAutoFile', label: 'AMAZON MKTPL*CC2 · Citi Card' },
+      { do: 'clear-splits', activityId: 'act-amz' },
+    ]);
+    expect(p.done).toBe('Undone — no category.');
+  });
+
+  it("undoes an automatic filing back to the rule's category", () => {
+    const p = ok(planChangeUndo(autoOne, 'undo', { assignments: spending('cat-clo'), splits: [] }, { latest: null }));
+    expect(p.steps.slice(1)).toEqual([
+      { do: 'unassign', activityId: 'act-amz', taxonomyId: 'spending_categories' },
+      { do: 'assign', activityId: 'act-amz', taxonomyId: 'spending_categories', categoryId: 'cat-on' },
+    ]);
+    expect(p.done).toBe('Undone — filed under Online Shopping.');
+  });
+
+  it('undoes a Change: noAutoFile even though you made it, the split back, the correction forgotten', () => {
+    const p = ok(planChangeUndo(change, 'undo', { assignments: spending('cat-clo'), splits: [] }, { latest: null }));
+    expect(p.steps).toEqual([
+      { do: 'set-tx', txKey: CARD_KEY, flag: 'noAutoFile', label: 'AMAZON MKTPL*CC2 · Citi Card' },
+      { do: 'replace-splits', activityId: 'act-amz', lines: [{ categoryId: 'cat-clo', cents: 5562 }, { categoryId: 'cat-hea', cents: 3179 }] },
+      { do: 'forget-item-filing', filing: { text: 'Nature Made Fish Oil', categoryId: 'cat-clo' } },
+    ]);
+    expect(p.done).toBe('Undone — split: Clothing $55.62, Health $31.79.');
+  });
+
+  it('redoes a Change: the split off, the category on, the correction remembered', () => {
+    const p = ok(planChangeUndo(change, 'redo', { assignments: [], splits: lines(['cat-clo', 5562], ['cat-hea', 3179]) }, { latest: undo(change) }));
+    expect(p.steps).toEqual([
+      { do: 'clear-tx', txKey: CARD_KEY, flag: 'noAutoFile' },
+      { do: 'clear-splits', activityId: 'act-amz' },
+      { do: 'assign', activityId: 'act-amz', taxonomyId: 'spending_categories', categoryId: 'cat-clo' },
+      { do: 'remember-item-filing', filing: { text: 'Nature Made Fish Oil', categoryId: 'cat-clo' } },
+    ]);
+  });
+
+  it('refuses when the charge was filed differently since', () => {
+    expect(reason(planChangeUndo(autoSplit, 'undo', { assignments: [], splits: lines(['cat-clo', 8741]) }, { latest: null })))
+      .toBe(undoChangedSince('undo'));
+    expect(reason(planChangeUndo(autoOne, 'undo', { assignments: spending('cat-hea'), splits: [] }, { latest: null })))
+      .toBe(undoChangedSince('undo'));
+  });
+
+  it('is undone from Telegram: the app lists it and points there', () => {
+    expect(COMPANION_ONLY_KINDS.has('amazon-items-filed')).toBe(true);
+    expect(undoAvailability({ ...autoSplit }, { host: 'addon', companionVersion: '1.80.0' }))
+      .toEqual({ kind: 'telegram', op: 'undo', text: UNDO_FROM_TELEGRAM });
   });
 });
