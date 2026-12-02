@@ -528,4 +528,64 @@ describe('AmazonCard item names (#96)', () => {
       host: 'imap.gmail.com', user: 'r@g.com', password: 'x', port: 1993, itemCategoriesFromModel: false,
     });
   });
+
+  it('stops the save and says so when the stored config cannot be read', async () => {
+    const props = withReader(READER_ON, { companionVersion: '1.80.0' });
+    // Loads once for the draft, then fails at save time.
+    const load = vi.fn()
+      .mockResolvedValueOnce({ host: 'imap.gmail.com', user: 'r@g.com', password: 'x', port: 1993 })
+      .mockRejectedValue(new Error('secrets down'));
+    (props.store as any).getAmazonConfig = load;
+    render(<Harness {...props} />);
+    fireEvent.click(await screen.findByLabelText(SWITCH));
+    fireEvent.click(screen.getByRole('button', { name: /Save Amazon settings/i }));
+    expect(await screen.findByText(/secrets down/i)).toBeTruthy();
+    expect(props.store.setAmazonConfig).not.toHaveBeenCalled();
+  });
+
+  it('keeps a label change made elsewhere since the card opened, unless the card edited the labels', async () => {
+    const props = withReader(READER_ON, { companionVersion: '1.80.0' });
+    const first = { host: 'imap.gmail.com', user: 'r@g.com', password: 'x', labelOverrides: { Books: 'Shopping' } };
+    const later = { ...first, labelOverrides: { Books: 'Shopping', Toys: 'Groceries' } };
+    (props.store as any).getAmazonConfig = vi.fn().mockResolvedValueOnce(first).mockResolvedValue(later);
+    render(<Harness {...props} />);
+    fireEvent.click(await screen.findByLabelText(SWITCH));
+    fireEvent.click(screen.getByRole('button', { name: /Save Amazon settings/i }));
+    await waitFor(() => expect(props.store.setAmazonConfig).toHaveBeenCalledTimes(1));
+    expect((props.store.setAmazonConfig as any).mock.calls[0][0].labelOverrides).toEqual(later.labelOverrides);
+  });
+
+  it('still saves a label edited on the card', async () => {
+    const props = withReader(READER_ON, { companionVersion: '1.80.0', categories: catalog('Housing', 'Groceries', 'Shopping') });
+    const cfg = { host: 'imap.gmail.com', user: 'r@g.com', password: 'x', labelOverrides: { Books: 'Shopping' } };
+    (props.store as any).getAmazonConfig = vi.fn(async () => cfg);
+    (props.store as any).getAmazonLabels = vi.fn(async () => ({ Books: { count: 1 } }));
+    render(<Harness {...props} />);
+    fireEvent.change(await screen.findByLabelText(/Wealthfolio category for Amazon's Books/i), { target: { value: 'Groceries' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Amazon settings/i }));
+    await waitFor(() => expect(props.store.setAmazonConfig).toHaveBeenCalled());
+    expect((props.store.setAmazonConfig as any).mock.calls[0][0].labelOverrides).toEqual({ Books: 'Groceries' });
+  });
+
+  it('marks the card unsaved when the switch changes', async () => {
+    render(<Harness {...withReader(READER_ON, { companionVersion: '1.80.0' })} />);
+    expect(screen.queryByText(/You have unsaved changes/i)).toBeNull();
+    fireEvent.click(await screen.findByLabelText(SWITCH));
+    expect(screen.getByText(/You have unsaved changes/i)).toBeTruthy();
+  });
+
+  it('keeps a stored "off" through a save while the switch is hidden', async () => {
+    const props = withReader({ ...READER_ON, enabled: false }, { companionVersion: '1.80.0' });
+    (props.store as any).getAmazonConfig = vi.fn(async () => ({
+      host: 'imap.gmail.com', user: 'r@g.com', password: 'x', itemCategoriesFromModel: false,
+    }));
+    render(<Harness {...props} />);
+    await screen.findByLabelText(/IMAP server/i);
+    fireEvent.change(screen.getByLabelText(/Mailbox address/i), { target: { value: 'new@g.com' } });
+    fireEvent.click(screen.getByRole('button', { name: /Save Amazon settings/i }));
+    await waitFor(() => expect(props.store.setAmazonConfig).toHaveBeenCalled());
+    expect((props.store.setAmazonConfig as any).mock.calls[0][0]).toMatchObject({
+      user: 'new@g.com', itemCategoriesFromModel: false,
+    });
+  });
 });

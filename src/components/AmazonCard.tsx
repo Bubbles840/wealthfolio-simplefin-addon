@@ -78,10 +78,10 @@ export interface AmazonDraftState {
   /** The unreadable emails, when the companion published any. Optional so a
    *  hand-built state (tests, an older page) needs no change. */
   samples?: AmazonMailSamples | null;
-  /** Has the stored config been read yet? Distinguishes "loading" from "not set
-   *  up", which the collapsed summary says out loud. */
   /** A saved model address and switched on: the switch is offered only then. */
   receiptReaderOn?: boolean;
+  /** Has the stored config been read yet? Distinguishes "loading" from "not set
+   *  up", which the collapsed summary says out loud. */
   loaded: boolean;
   dirty: boolean;
   configured: boolean;
@@ -150,7 +150,12 @@ export function useAmazonDraft(store: SecretsStore): AmazonDraftState {
   const save = useCallback(async () => {
     // Merged into what is stored: the secret holds the mailbox password and
     // fields this card does not edit (`port`), and a whole-object write would drop them.
-    const stored = (await store.getAmazonConfig().catch(() => null)) ?? {};
+    // A failed read is not "nothing stored": it rejects, aborting the save, rather
+    // than writing the draft alone over what is there.
+    const stored = (await store.getAmazonConfig()) ?? {};
+    // Label overrides also change outside this card (Telegram's Change), so the
+    // draft's copy from when the card opened is written only if the card edited it.
+    const overridesEdited = JSON.stringify(draft.overrides) !== JSON.stringify(saved.overrides);
     await store.setAmazonConfig({
       ...stored,
       enabled: true,
@@ -159,11 +164,11 @@ export function useAmazonDraft(store: SecretsStore): AmazonDraftState {
       // Google's app passwords are shown with spaces that IMAP rejects.
       password: normalizeAppPassword(draft.password),
       defaultCategory: draft.defaultCategory,
-      labelOverrides: draft.overrides,
+      labelOverrides: overridesEdited ? draft.overrides : stored.labelOverrides ?? draft.overrides,
       itemCategoriesFromModel: draft.itemCategoriesFromModel,
     } satisfies AmazonMailConfig);
     setSaved(draft);
-  }, [draft, store]);
+  }, [draft, saved, store]);
 
   return {
     draft,
@@ -268,11 +273,15 @@ export function AmazonCard({
       : summaryBase;
 
   const save = async () => {
-    await amazon.save();
-    setStatus({
-      text: 'Saved. The companion will read the mailbox on its next sync.',
-      tone: 'ok',
-    });
+    try {
+      await amazon.save();
+      setStatus({
+        text: 'Saved. The companion will read the mailbox on its next sync.',
+        tone: 'ok',
+      });
+    } catch (err) {
+      setStatus({ text: `Couldn't save: ${(err as Error).message}`, tone: 'error' });
+    }
   };
 
   return (
