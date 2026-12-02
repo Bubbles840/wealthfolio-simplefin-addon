@@ -207,9 +207,13 @@ export function AmazonCard({
 }: Props) {
   const { draft, patch, labels, mailStatus, samples, loaded, dirty, configured } = amazon;
   const { host, user, password, defaultCategory, overrides, itemCategoriesFromModel } = draft;
+  // Item names reach the note only from a companion that reads them (1.80.0);
+  // an older one still files by the category line, so the card promises what
+  // the running companion does.
+  const itemNames = companionFilesAmazonItems(companionVersion);
   // Offered only when the model could actually be asked: a reader that is set
   // up and on, and a companion that reads the items at all.
-  const modelSwitch = !!amazon.receiptReaderOn && companionFilesAmazonItems(companionVersion);
+  const modelSwitch = !!amazon.receiptReaderOn && itemNames;
   /** `{ text, tone }` like every other status line in the addon: the ✅ this
    *  message used to open with was its only success signal, so dropping the
    *  emoji without a tone would have left it the one status that says nothing
@@ -326,27 +330,40 @@ export function AmazonCard({
 
       <div className="sfin-subtle" style={{ marginBottom: 12 }}>
         A bank charge reads <code>AMAZON.COM*MB3T81</code> and says nothing about what
-        you bought. Amazon&apos;s emails list what you bought, so forwarding those to a
-        throwaway mailbox lets the companion write the item names into each Amazon charge&apos;s note.
+        you bought.{' '}
+        {itemNames ? (
+          <>
+            Amazon&apos;s emails list what you bought, so forwarding those to a
+            throwaway mailbox lets the companion write the item names into each Amazon charge&apos;s note.
+          </>
+        ) : (
+          <>
+            Amazon&apos;s order emails name the category, so forwarding those to a
+            throwaway mailbox lets the companion label each Amazon charge automatically.
+          </>
+        )}
       </div>
 
-      <div style={{ marginBottom: 12 }}>
-        {modelSwitch && (
-          <label className="sfin-subtle">
-            <input
-              type="checkbox"
-              checked={itemCategoriesFromModel}
-              onChange={(e) => patch({ itemCategoriesFromModel: e.target.checked })}
-            />
-            {' '}Pick categories with the receipt reader&apos;s model
-          </label>
-        )}
-        <div className="sfin-subtle">
-          {modelSwitch && itemCategoriesFromModel
-            ? 'Each charge is filed under its items\' categories (split when they differ), and Telegram lists what was filed.'
-            : 'Charges keep their item names; categories come from you or your Wealthfolio rules.'}
+      {itemNames && (
+        <div style={{ marginBottom: 12 }}>
+          {modelSwitch && (
+            <label className="sfin-subtle">
+              <input
+                type="checkbox"
+                checked={itemCategoriesFromModel}
+                onChange={(e) => patch({ itemCategoriesFromModel: e.target.checked })}
+              />
+              {' '}Pick categories with the receipt reader&apos;s model
+            </label>
+          )}
+          <div className="sfin-subtle">
+            {/* Only the model's picks are announced; a remembered choice was the person's own. */}
+            {modelSwitch && itemCategoriesFromModel
+              ? 'Each charge is filed under its items\' categories (split when they differ), and Telegram lists what the model filed.'
+              : 'Charges keep their item names; categories come from you or your Wealthfolio rules.'}
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="sfin-disc-inset" style={{ marginBottom: 12 }}>
         <Disclosure

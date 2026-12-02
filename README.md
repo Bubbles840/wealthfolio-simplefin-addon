@@ -649,7 +649,7 @@ companion can read lets it write the item names into each Amazon charge's note
 ```
 Email:  Shipped · Order 111-0000001-0000001 · Lands' End Waterproof Insulated Womens Snow Boots… · Total $55.62
 Bank:   AMAZON MKTPL*BB1 · $55.62
-   →    comment becomes "AMAZON MKTPL*BB1 · Amazon: items — Lands' End Waterproof Insulated Womens Snow Boots + Winter · TRN-…"
+   →    comment becomes "AMAZON MKTPL*BB1 · Amazon: items — Lands' End Waterproof Insulated Womens Snow Boots, Winter · TRN-…"
    →    with the receipt reader set up: filed under Clothing, and Telegram says so with a Change button
 ```
 

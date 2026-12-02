@@ -498,14 +498,25 @@ describe('AmazonCard item names (#96)', () => {
   const SWITCH = /Pick categories with the receipt reader's model/i;
 
   it('says the emails list what you bought, and that the titles go into the note', async () => {
-    render(<Harness {...makeProps()} />);
+    render(<Harness {...makeProps({ companionVersion: '1.80.0' })} />);
     expect(await screen.findByText(/Amazon's emails list what you bought/i)).toBeTruthy();
     expect(screen.getByText(/item names into each Amazon charge's note/i)).toBeTruthy();
+  });
+
+  it('promises no item names before the companion writes them (older or unknown version)', async () => {
+    for (const companionVersion of ['1.79.0', null]) {
+      const { unmount } = render(<Harness {...withReader(READER_ON, { companionVersion })} />);
+      expect(await screen.findByText(/label each Amazon charge automatically/i)).toBeTruthy();
+      expect(screen.queryByText(/item names/i)).toBeNull();
+      unmount();
+    }
   });
 
   it('offers the switch, on by default, with the receipt reader set up and a companion that files items', async () => {
     render(<Harness {...withReader(READER_ON, { companionVersion: '1.80.0' })} />);
     expect(((await screen.findByLabelText(SWITCH)) as HTMLInputElement).checked).toBe(true);
+    // Only the model's picks are announced: remembered ones were the person's own.
+    expect(screen.getByText(/Telegram lists what the model filed/i)).toBeTruthy();
   });
 
   it('offers no switch with an older companion or without the reader, and says where categories come from', async () => {
