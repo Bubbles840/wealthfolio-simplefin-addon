@@ -542,6 +542,8 @@ describe('runCompanionSync', () => {
       client.getAddonSecret = vi.fn(async (_a: string, key: string) => secrets.get(key) ?? null);
       client.setAddonSecret = vi.fn(async (_a: string, key: string, val: string) => { secrets.set(key, val); });
       client.assignActivityCategory = vi.fn(async () => {});
+      // The filer reads the charge's live filing just before it writes: still uncategorised, so it files.
+      client.getActivityAssignments = vi.fn(async () => []);
       vi.mocked(WealthfolioClient).mockImplementation(function () { return client; } as any);
       vi.mocked(getNativeUncategorizedSpending).mockReturnValue([{
         activityId: 'a1', wfAccountId: 'wf-citi', notes: "AMAZON MKTPL*BB1 · Amazon: items — Lands' End Waterproof Insulated Womens Snow Boots, Winter · TRN-1",
