@@ -891,6 +891,11 @@ describe('the November 2026 layout: item titles and no category line (#96)', () 
       expect(order).toMatchObject({ labels: [], itemCount: 1, items: [{ title: '3 Pack Kitchen Storage Items', quantity: 1, unitCents: 1299 }] });
     });
 
+    it('reads a title two lines above its quantity (URL between) as an item, not a category', () => {
+      const [order] = read([A, '3 Pack Kitchen Storage Items', 'https://www.amazon.com/dp/B0ABC', 'Quantity: 1', '24.99 USD', 'Total', '26.74 USD']);
+      expect(order).toMatchObject({ labels: [], itemCount: 1, items: [{ title: '3 Pack Kitchen Storage Items', quantity: 1, unitCents: 2499 }] });
+    });
+
     it('ignores a subject that looks like a category when the body is the new layout', () => {
       const [order] = read([A, '[100 Pack Zip Ties, Black]', 'Quantity: 1', '$999', 'Total $10.69'], 'Ordered: 100 Pack Zip Ties... and 2 more items');
       expect(order).toMatchObject({ labels: [], items: [{ title: '100 Pack Zip Ties, Black', quantity: 1, unitCents: 999 }] });

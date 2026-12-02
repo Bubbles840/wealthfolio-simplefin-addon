@@ -303,8 +303,8 @@ function totalsByOrder(text: string): Map<string, number> {
  * time (HTML first), with the other copies' totals as a cross-check.
  * NO CATEGORY LINE (since Nov 2026): when the readers above find nothing, the
  * first copy whose items read (`itemOrders`: titles, quantities, unit prices) is
- * used, cross-checked against the other copies' totals. A line directly above a
- * `Quantity:` line is an item title, never a category line, and the subject's
+ * used, cross-checked against the other copies' totals. Lines between an `Order #`
+ * and a later `Quantity:` are item titles, never category lines, and the subject's
  * category is ignored when any body has a `Quantity:` line.
  */
 export function parseAmazonEmail(input: string | AmazonMailParts): AmazonOrderRecord[] {
@@ -318,9 +318,9 @@ export function parseAmazonEmail(input: string | AmazonMailParts): AmazonOrderRe
   if (ids.length === 0) return [];
   // A new-layout email has `Quantity:` lines, and a product title can look like a
   // category line (`3 Pack Kitchen Storage Items`, `100 Pack Zip Ties... and 2 more items`).
-  // So a line straight above a `Quantity:` line is never a category, and the
+  // So no line between an `Order #` and a later `Quantity:` is a category, and the
   // subject's category is not consulted at all when a body has a `Quantity:` line.
-  const oldBodies = bodies.map(withoutTitleBeforeQuantity);
+  const oldBodies = bodies.map(withoutItemSpans);
   const newLayout = bodies.some((b) => /^\s*Quantity:/im.test(b));
   const old = ids.length === 1
     ? singleOrder(ids[0], kind, newLayout ? '' : subject, oldBodies)
@@ -328,13 +328,25 @@ export function parseAmazonEmail(input: string | AmazonMailParts): AmazonOrderRe
   return old.length > 0 ? old : itemOrders(kind, bodies, oldBodies);
 }
 
-/** Drops the line directly above a `Quantity:` line: it is an item's title, not a category line. */
-function withoutTitleBeforeQuantity(text: string): string {
+/**
+ * Drops, per order chunk, every line after the `Order #` line and before the
+ * chunk's last `Quantity:` line: that is where item titles sit (a title can be
+ * two or more lines above its quantity, with the link's URL between), so it is
+ * never a category line. Lines above the first `Order #` and after the last
+ * quantity still count, which keeps the old layout's category line readable.
+ * Order-number lines stay: the old reader pairs them with totals.
+ */
+function withoutItemSpans(text: string): string {
   const lines = text.split('\n');
-  return lines.filter((_, i) => {
-    const next = lines.slice(i + 1).find((l) => l.trim() !== '');
-    return !(lines[i].trim() !== '' && next !== undefined && QUANTITY_LINE.test(next.trim()));
-  }).join('\n');
+  const starts = lines.flatMap((l, i) => (/Order\s*#/.test(l) ? [i] : []));
+  const drop = new Set<number>();
+  starts.forEach((start, k) => {
+    const end = starts[k + 1] ?? lines.length;
+    let lastQty = -1;
+    for (let i = start + 1; i < end; i++) if (QUANTITY_LINE.test(lines[i].trim())) lastQty = i;
+    for (let i = start + 1; i < lastQty; i++) if (!ORDER_ID.test(lines[i])) drop.add(i);
+  });
+  return lines.filter((_, i) => !drop.has(i)).join('\n');
 }
 
 const QUANTITY_LINE = /^Quantity:\s*([1-9]\d*)$/i;
