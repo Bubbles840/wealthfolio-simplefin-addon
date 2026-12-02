@@ -36,7 +36,7 @@ the same two services above, plus:
 |---|---|---|---|
 | **Your Wealthfolio instance** | Yes | Its password or API key, and the transactions being imported | Your existing activities and settings |
 | **Your mail provider, over IMAP** | No — only if you set up Amazon categorisation | Your mailbox host, username, and app password | Amazon order-confirmation emails |
-| **Your model host (Ollama)** | No — only if you set up the receipt reader | Each receipt photo you send the bot, its item names, your spending category names and paths, and the descriptions of up to 40 items you filed before (as examples) | What the receipt says, and a category for each item |
+| **Your model host (Ollama or an OpenAI-compatible server)** | No — only if you set up the receipt reader | Its API key, if you set one, and each receipt photo you send the bot, its item names, your spending category names and paths, and the descriptions of up to 40 items you filed before (as examples) | What the receipt says, and a category for each item |
 | **Your Home Assistant** | No — only if you set up Home Assistant alerts | Each alert's title and message (which can name an account, a transaction's description and its amount), and with the notify service your long-lived access token | Only whether it accepted the alert |
 
 The mail host is whichever server you configure; this project does not choose
@@ -56,6 +56,9 @@ choose one. The photo and the category details above go to that host and
 nowhere else, so they stay on your own network as long as the host is on
 your network. Ollama has no password: give it your home network or Tailscale
 address rather than `0.0.0.0`, and never forward its port to the internet.
+An OpenAI-compatible server's API key is kept in Wealthfolio's secret storage,
+sent only to the address you entered (change the address and the key must be
+entered again), never shown again in the card, and never logged.
 The companion downloads the photo from Telegram, passes it to the host and
 does not keep it; it keeps only Telegram's reference to the photo while the
 receipt is waiting to be read.

@@ -294,6 +294,20 @@ export function companionReadsReceipts(companionVersion: string | null): boolean
 }
 
 /**
+ * The first release whose companion reads receipts from an OpenAI-compatible
+ * model server (oMLX, LM Studio, llama.cpp, vLLM). An older companion only
+ * speaks Ollama's API, so it would call /api/chat on the other server and
+ * fail. Raise to the release that ships this.
+ */
+export const OPENAI_RECEIPTS_SINCE = '1.80.0';
+
+/** No companion (null) is false: the card offers OpenAI-compatible servers
+ *  only with a companion this new. */
+export function companionReadsOpenAiReceipts(companionVersion: string | null): boolean {
+  return companionVersion !== null && isAtLeastVersion(companionVersion.trim(), OPENAI_RECEIPTS_SINCE);
+}
+
+/**
  * The first release whose companion files an Amazon label under a
  * subcategory (`findAmazonCategory`, shared/amazon-config.ts). An older one
  * looks a stored `Parent / Child` up as a plain name, finds nothing and files

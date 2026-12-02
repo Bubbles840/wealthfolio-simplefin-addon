@@ -3,9 +3,9 @@ import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
   AMAZON_SUBCATEGORIES_SINCE, companionFilesAmazonSubcategories,
-  addonUnderstandsDividends, companionReadsReceipts, companionUnderstandsDividends, RECEIPTS_SINCE,
+  addonUnderstandsDividends, companionReadsOpenAiReceipts, companionReadsReceipts, companionUnderstandsDividends, RECEIPTS_SINCE,
   companionSendsToHomeAssistant, companionUnderstandsIgnoreRules, companionUnderstandsLoanBalances, companionUnderstandsRelinks,
-  DIVIDEND_SECURITIES_SINCE, HOME_ASSISTANT_SINCE,
+  DIVIDEND_SECURITIES_SINCE, HOME_ASSISTANT_SINCE, OPENAI_RECEIPTS_SINCE,
   IGNORE_RULES_SINCE, LOAN_BALANCES_SINCE, RELINKS_SINCE, SIMPLEFIN_SYNC_VERSION,
 } from './version.js';
 
@@ -173,5 +173,14 @@ describe('the Home Assistant gate', () => {
     expect(companionSendsToHomeAssistant(HOME_ASSISTANT_SINCE)).toBe(true);
     expect(companionSendsToHomeAssistant('1.73.0')).toBe(false);
     expect(companionSendsToHomeAssistant(null)).toBe(false);
+  });
+});
+
+describe('companionReadsOpenAiReceipts', () => {
+  it('needs a companion of OPENAI_RECEIPTS_SINCE or newer', () => {
+    const [maj, min] = OPENAI_RECEIPTS_SINCE.split('.').map(Number);
+    expect(companionReadsOpenAiReceipts(OPENAI_RECEIPTS_SINCE)).toBe(true);
+    expect(companionReadsOpenAiReceipts(`${maj}.${min - 1}.9`)).toBe(false);
+    expect(companionReadsOpenAiReceipts(null)).toBe(false);
   });
 });
