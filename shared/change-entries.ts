@@ -29,6 +29,8 @@
  *    spending category it was filed under.
  */
 
+import { AMAZON_ITEMS_LABEL_PREFIX, isAmazonItemsLabel } from './amazon-ledger.js';
+
 export type ChangeWriter = 'addon' | 'companion';
 export type ChangeActor = 'auto' | 'you';
 
@@ -556,7 +558,9 @@ export function amazonLabelChange(f: AmazonLabelFacts): ChangeDraft {
     kind: 'amazon-label',
     account: f.account,
     subject: { txKeys: [f.txKey], activityIds: [f.activityId], description: f.description, amountCents: f.amountCents, date: f.date },
-    summary: `Added the Amazon label "${f.label}" to ${what(f.description)}`,
+    summary: isAmazonItemsLabel(f.label)
+      ? `Added the Amazon items "${f.label.slice(AMAZON_ITEMS_LABEL_PREFIX.length)}" to ${what(f.description)}`
+      : `Added the Amazon label "${f.label}" to ${what(f.description)}`,
     why: 'Amazon order email',
     before: { comment: f.beforeNote },
     after: { comment: f.afterNote, label: f.label },

@@ -282,6 +282,13 @@ describe('what R2 needs to undo it (P1)', () => {
     expect(d.after).toEqual({ comment: 'AMAZON MKTPL · Amazon: Books · TRN-1', label: 'Books' });
   });
 
+  it('words a late items note as items, not as a label', () => {
+    expect(amazonLabelChange({
+      account: CARD, txKey: KEY, activityId: 'act-3', description: 'AMAZON MKTPL*BB1', amountCents: -5562, date: '2026-11-28',
+      beforeNote: 'AMAZON MKTPL*BB1 · TRN-1', afterNote: 'AMAZON MKTPL*BB1 · Amazon: items — Boots · TRN-1', label: 'items — Boots',
+    }).summary).toBe('Added the Amazon items "Boots" to AMAZON MKTPL*BB1');
+  });
+
   it('bank changes and bookkeeping are never undoable', () => {
     const update = bankUpdateChange({
       account: CHECKING, txKey: KEY, activityId: 'a', description: 'X', amountCents: -1,

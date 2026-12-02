@@ -31,6 +31,7 @@
 import {
   DEFAULT_AMAZON_CATEGORY, amazonCategoryValue, findAmazonCategory, resolveAmazonCategory, type AmazonMailConfig,
 } from '../../shared/amazon-config.js';
+import { isAmazonItemsLabel } from '../../shared/amazon-ledger.js';
 import { categoryFiledChange, type ChangeDraft } from '../../shared/change-entries.js';
 import { descriptionFromComment, txIdFromComment } from '../../shared/sync-core.js';
 import { accountTxKey } from '../../shared/transfers.js';
@@ -123,7 +124,9 @@ export async function fileAmazonCharges(deps: AmazonFilingDeps): Promise<AmazonF
       .filter((r) => !seen.has(r.activityId) && seen.add(r.activityId));
     const labelled = rows
       .map((r) => ({ row: r, label: amazonLabelFromNote(r.notes) }))
-      .filter((x): x is { row: typeof rows[number]; label: string } => x.label !== null);
+      // An items note is `amazon-items-filing.ts`'s, and its titles would fire the
+      // label rules' substring patterns ("Cat Food" matches Pet Care).
+      .filter((x): x is { row: typeof rows[number]; label: string } => x.label !== null && !isAmazonItemsLabel(x.label));
     if (labelled.length === 0) return result;
 
     const cfg = (await deps.readConfig()) ?? {};

@@ -2886,7 +2886,7 @@ async function runSyncPass(
         // label: the order HAS been found, and a live record would be offered
         // to the next charge of the same amount. Only the label stays off.
         if (hit && !hasTxOverride(overrides, key, 'noAmazonLabel')) {
-          description = amazonDescription(description, hit.labels, hit.partial);
+          description = amazonDescription(description, hit.labels, hit.partial, hit.items);
           if (description !== tx.description) {
             const forAccount = amazonLabelled.get(sfAccount.id) ?? new Map<string, { bare: string; enriched: string }>();
             forAccount.set(tx.id, { bare: tx.description, enriched: description });
