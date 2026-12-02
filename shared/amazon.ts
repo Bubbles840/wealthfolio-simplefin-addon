@@ -329,12 +329,14 @@ export function parseAmazonEmail(input: string | AmazonMailParts): AmazonOrderRe
 }
 
 /**
- * Drops, per order chunk, every line after the `Order #` line and before the
- * chunk's last `Quantity:` line: that is where item titles sit (a title can be
- * two or more lines above its quantity, with the link's URL between), so it is
- * never a category line. Lines above the first `Order #` and after the last
- * quantity still count, which keeps the old layout's category line readable.
- * Order-number lines stay: the old reader pairs them with totals.
+ * Hides from the old reader the lines a category search would misread: per order
+ * chunk, between the `Order #` line and the chunk's last `Quantity:` line is where
+ * item titles sit (possibly several lines above their quantity, with the link's
+ * URL between), and a title like `3 Pack Kitchen Storage Items` looks like a
+ * category line. Only lines that match the category patterns are dropped there;
+ * every other line (ids, totals) stays, so the old reader's totals and
+ * cross-checks still see the whole copy. Lines above the first `Order #` and
+ * after the last quantity are untouched, which keeps the old layout readable.
  */
 function withoutItemSpans(text: string): string {
   const lines = text.split('\n');
@@ -343,13 +345,15 @@ function withoutItemSpans(text: string): string {
   starts.forEach((start, k) => {
     const end = starts[k + 1] ?? lines.length;
     let lastQty = -1;
-    for (let i = start + 1; i < end; i++) if (QUANTITY_LINE.test(lines[i].trim())) lastQty = i;
-    for (let i = start + 1; i < lastQty; i++) if (!ORDER_ID.test(lines[i])) drop.add(i);
+    for (let i = start + 1; i < end; i++) if (QUANTITY_START.test(lines[i].trim())) lastQty = i;
+    for (let i = start + 1; i < lastQty; i++) if (ITEM_SUFFIX.test(lines[i]) || ITEM_BREAKDOWN.test(lines[i])) drop.add(i);
   });
   return lines.filter((_, i) => !drop.has(i)).join('\n');
 }
 
 const QUANTITY_LINE = /^Quantity:\s*([1-9]\d*)$/i;
+/** Any line that says `Quantity:`: one that is not a QUANTITY_LINE (`Quantity: 0`) is unreadable, never skipped. */
+const QUANTITY_START = /^Quantity:/i;
 /** `[title]`, alone or with Outlook's `<link>` after it. */
 const BRACKETED_LINE = /^\[(.+)\](?:<[^>]*>?)?$/;
 /** The shipment tracker's images: never a product. */
@@ -421,7 +425,10 @@ function chunkItems(chunk: readonly string[]): AmazonItem[] | null {
   let from = 1;
   for (let i = 1; i < chunk.length; i++) {
     const q = QUANTITY_LINE.exec(chunk[i]);
-    if (!q) continue;
+    if (!q) {
+      if (QUANTITY_START.test(chunk[i])) return null; // e.g. `Quantity: 0`: merging its span would give the next item the wrong title
+      continue;
+    }
     const title = itemTitle(chunk.slice(from, i));
     if (!title) return null;
     items.push({ title, quantity: Number(q[1]), unitCents: unitPrice(chunk.slice(i + 1)) });

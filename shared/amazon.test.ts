@@ -896,6 +896,26 @@ describe('the November 2026 layout: item titles and no category line (#96)', () 
       expect(order).toMatchObject({ labels: [], itemCount: 1, items: [{ title: '3 Pack Kitchen Storage Items', quantity: 1, unitCents: 2499 }] });
     });
 
+    it('does not let a hidden title span drop an order id or total the old reader cross-checks', () => {
+      // Single order: the old-layout total $99.99 contradicts the item reading's $10.80.
+      expect(parseAmazonEmail({
+        subject: 'Shipped: "x"',
+        html: ['1 Hair Care item', A, 'Total $99.99', '[Shampoo]', 'Quantity: 1', '$1080', 'Total $10.80'].join('\n'),
+      })).toEqual([]);
+      // Several orders: ids on their own lines (as Amazon's HTML), plus an old-layout plain copy.
+      expect(parseAmazonEmail({
+        subject: 'Shipped: "x"',
+        html: ['Order #', '111-0000001-0000001', '[Shoes]', 'Quantity: 1', '$5098', 'Total $55.62',
+          'Order #', '111-0000002-0000002', '[Socks]', 'Quantity: 2', '$999', 'Total $99.99'].join('\n'),
+        plain: ['1 Shoes item', A, 'Total $55.62', '2 Socks items', B, 'Total $21.38'].join('\n'),
+      })).toEqual([]);
+    });
+
+    it('voids the copy on a quantity it cannot read, rather than merging two items', () => {
+      expect(read([A, '[Boots, Black, 6.5]', 'Quantity: 1', '$5098', '[Socks, wool, 6 pack]', 'Quantity: 0', '$999',
+        '[Hat]', 'Quantity: 1', '$1500', 'Total $65.98'])).toEqual([]);
+    });
+
     it('ignores a subject that looks like a category when the body is the new layout', () => {
       const [order] = read([A, '[100 Pack Zip Ties, Black]', 'Quantity: 1', '$999', 'Total $10.69'], 'Ordered: 100 Pack Zip Ties... and 2 more items');
       expect(order).toMatchObject({ labels: [], items: [{ title: '100 Pack Zip Ties, Black', quantity: 1, unitCents: 999 }] });
