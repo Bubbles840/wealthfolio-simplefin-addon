@@ -3,7 +3,7 @@ import { neutralAdjustmentFields } from '../../shared/sync-core.js';
 import { getNativeRuleCategorizedAmazonRows, getNativeWealthfolioSpending, getNativeWealthfolioSpendingBetween, getNativeWealthfolioBudgets, getNativeWealthfolioTopSpending,
   getNativeAccountBalances, nativeDbUris, getNativeUncategorizedSpendingTotal, getNativeUncategorizedSpending, getNativeCategoryCatalog, getNativeSubcategorySpending, getNativeSpendingCategories, getNativeCategorizedSpending, getNativeAccountIds, getNativeActivitySplits } from './sqlite-native.js';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync } from 'fs';
+import { chmodSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -2108,6 +2108,24 @@ describe('getNativeActivitySplits (#96)', () => {
       expect(getNativeActivitySplits('/nope/wealthfolio.db', 'act-1')).toBeNull();
     } finally {
       cleanup();
+    }
+  });
+
+  it('reads live or not at all: a snapshot that ignores the write-ahead log is never used (#96)', () => {
+    // A WAL database in a read-only folder has no -shm to attach: the live opens fail, the immutable snapshot would still answer.
+    const dir = mkdtempSync(join(tmpdir(), 'sfin-sqlite-live-'));
+    const path = join(dir, 'wealthfolio.db');
+    try {
+      const db = new DatabaseSync(path);
+      db.exec(`PRAGMA journal_mode = WAL;
+        CREATE TABLE spending_activity_splits (id TEXT, activity_id TEXT, taxonomy_id TEXT, category_id TEXT, amount TEXT, sort_order INTEGER);
+        INSERT INTO spending_activity_splits VALUES ('s1', 'act-1', 'spending_categories', 'cat-clo', '55.62', 0);`);
+      db.close();
+      chmodSync(dir, 0o555);
+      expect(getNativeActivitySplits(path, 'act-1')).toBeNull();
+    } finally {
+      chmodSync(dir, 0o755);
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 });

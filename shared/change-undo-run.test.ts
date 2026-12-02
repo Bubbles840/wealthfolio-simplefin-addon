@@ -630,4 +630,15 @@ describe('runChangeUndo', () => {
     expect(await h.undo(filing, 'undo')).toEqual({ ok: false, message: "This change can't be undone." });
     expect(h.set).not.toHaveBeenCalled();
   });
+  it("refuses an Amazon item filing when the host can read split lines but not write them, and writes nothing (#96)", async () => {
+    const filing = stampChange(amazonItemsFiledChange({
+      actor: 'auto', account: CHECKING, txKey: KEY, activityId: 'act-amz', description: 'AMAZON MKTPL*BB1', amountCents: -5562,
+      itemsNote: 'Boots', before: null, after: { categoryId: 'cat-clo', categoryName: 'Clothing' },
+    }), 'companion', NOW);
+    const h = harness(seedWith([]), {}, {
+      categories: { assignments: async () => [{ taxonomyId: 'spending_categories', categoryId: 'cat-clo' }], assign: async () => {}, unassign: async () => {}, splits: async () => [] },
+    });
+    expect(await h.undo(filing, 'undo')).toEqual({ ok: false, message: "This change can't be undone." });
+    expect(h.set).not.toHaveBeenCalled();
+  });
 });

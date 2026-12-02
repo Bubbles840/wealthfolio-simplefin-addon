@@ -615,6 +615,16 @@ describe('amazon-items-filed (#96)', () => {
     expect(p.done).toBe('Undone — no category.');
   });
 
+  it('undoes an automatic one-category filing that had none before: noAutoFile, then the category off', () => {
+    const filedNew = entry(amazonItemsFiledChange({ ...facts, actor: 'auto', before: null, after: { categoryId: 'cat-clo', categoryName: 'Clothing' } }));
+    const p = ok(planChangeUndo(filedNew, 'undo', { assignments: spending('cat-clo'), splits: [] }, { latest: null }));
+    expect(p.steps).toEqual([
+      { do: 'set-tx', txKey: CARD_KEY, flag: 'noAutoFile', label: 'AMAZON MKTPL*CC2 · Citi Card' },
+      { do: 'unassign', activityId: 'act-amz', taxonomyId: 'spending_categories' },
+    ]);
+    expect(p.done).toBe('Undone — no category.');
+  });
+
   it("undoes an automatic filing back to the rule's category", () => {
     const p = ok(planChangeUndo(autoOne, 'undo', { assignments: spending('cat-clo'), splits: [] }, { latest: null }));
     expect(p.steps.slice(1)).toEqual([

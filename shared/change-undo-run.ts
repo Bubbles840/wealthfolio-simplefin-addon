@@ -24,13 +24,13 @@
  * after the re-type is recorded, and named.
  */
 import { AMAZON_ITEM_FILINGS_SECRET_KEY, parseAmazonItemFilings, withAmazonItemFiling, withoutAmazonItemFiling } from './amazon-item-filings.js';
-import type { SplitLine } from './receipt-flow.js';
+import { splitLinesFromCents, type SplitLine } from './receipt-flow.js';
 import { reversalChange, type ChangeDraft, type ChangeEntry } from './change-entries.js';
 import { BUDGET_TAXONOMY, DEFAULT_PERIOD_KEY, type BudgetTarget } from './budget-suggest.js';
 import type { ChangeLogItem } from './change-log.js';
 import {
   addonGateCovers, currentRowId, isPaybackEntry, currentRuleId, latestReversal, planChangeUndo, undoAvailability, UNDO_EXACT_COPY, UNDO_NOT_POSSIBLE,
-  UNDO_UNREACHABLE, UNDO_UPDATE_ADDON, undoGone, SPENDING_TAXONOMY, type UndoOp, type UndoPlan, type UndoRow, type UndoState, type UndoStep, type UndoVariant,
+  UNDO_UNREACHABLE, UNDO_UPDATE_ADDON, undoGone, type UndoOp, type UndoPlan, type UndoRow, type UndoState, type UndoStep, type UndoVariant,
 } from './change-undo.js';
 import {
   editSkippedTransactions, parseSkippedTransactionsStrict, REMOVED_FOR_GOOD_NOTE, SKIPPED_TRANSACTIONS_SECRET_KEY, SkippedTransactionsUnreadableError,
@@ -120,8 +120,6 @@ const rec = (v: unknown): Record<string, unknown> => (v && typeof v === 'object'
 const str = (v: unknown): string | null => (typeof v === 'string' && v !== '' ? v : null);
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 const cents = (v: unknown) => Math.round(Math.abs(Number(v ?? 0)) * 100);
-/** Cents as the exact decimal text Wealthfolio's split lines take. */
-const decimalOf = (c: number) => `${Math.floor(c / 100)}.${String(c % 100).padStart(2, '0')}`;
 const isDuplicateRefusal = (msg: string) => /duplicate|already exists/i.test(msg);
 
 class Refusal extends Error {}
@@ -310,9 +308,9 @@ async function gather(io: UndoIo, entry: ChangeEntry, op: UndoOp, latest: Change
       if (op === 'redo') state.row = await findRow(io, entry, latest, key);
       return state;
     case 'amazon-items-filed': {
-      // Without a way to read split lines the row cannot be checked, so nothing is written (#96).
+      // Without a way to read AND write split lines the row cannot be checked or put back, so nothing is written (#96).
       const id = entry.subject.activityIds?.[0];
-      if (!io.categories?.splits || !id) throw new Refusal(UNDO_NOT_POSSIBLE);
+      if (!io.categories?.splits || !io.categories.replaceSplits || !io.categories.clearSplits || !id) throw new Refusal(UNDO_NOT_POSSIBLE);
       state.assignments = await io.categories.assignments(id);
       state.splits = await io.categories.splits(id);
       return state;
@@ -444,9 +442,7 @@ async function performStep(io: UndoIo, s: UndoStep, prior: string | null): Promi
         await io.categories!.clearSplits!(s.activityId);
         break;
       case 'replace-splits':
-        await io.categories!.replaceSplits!(s.activityId, s.lines.map((l, n) => ({
-          taxonomyId: SPENDING_TAXONOMY, categoryId: l.categoryId, amount: decimalOf(l.cents), note: null, sortOrder: n,
-        })));
+        await io.categories!.replaceSplits!(s.activityId, splitLinesFromCents(s.lines));
         break;
       case 'forget-item-filing':
       case 'remember-item-filing': {

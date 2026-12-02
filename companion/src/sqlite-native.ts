@@ -1727,7 +1727,8 @@ export function getNativeRuleFiledActivityIds(dbPath: string, categoryId: string
  * One activity's split lines (every taxonomy), in order, in cents: what an
  * Undo of an Amazon item filing compares before it changes anything (#96).
  * `[]` when the database predates split lines; null — not [] — when it cannot
- * be read at all.
+ * be read at all. Live-only: the Undo checks these lines, then writes, so a
+ * stale snapshot could approve it against a split that has since been edited.
  */
 export function getNativeActivitySplits(dbPath: string, activityId: string): Array<{ taxonomyId: string; categoryId: string; cents: number }> | null {
   if (!dbPath || !existsSync(dbPath)) return null;
@@ -1735,6 +1736,7 @@ export function getNativeActivitySplits(dbPath: string, activityId: string): Arr
     dbPath, 'split lines table',
     `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'spending_activity_splits';`,
     (parts) => (parts[0] ? { name: parts[0] } : null),
+    '|', undefined, true,
   );
   if (has === null) return null;
   if (has.length === 0) return [];
@@ -1742,9 +1744,10 @@ export function getNativeActivitySplits(dbPath: string, activityId: string): Arr
   // Aliased: node:sqlite hands rows back under their column names, the CLI fallback by position.
   return tryQueryNativeDb(
     dbPath, 'activity split lines',
-    `SELECT taxonomy_id AS taxonomyId, category_id AS categoryId, CAST(ROUND(CAST(amount AS REAL) * 100) AS INTEGER) AS cents
+    `SELECT taxonomy_id AS taxonomyId, category_id AS categoryId, CAST(ROUND(ABS(CAST(amount AS REAL)) * 100) AS INTEGER) AS cents
      FROM spending_activity_splits WHERE activity_id = '${id}' ORDER BY sort_order, id;`,
     (parts) => (parts.length >= 3 && parts[0] && parts[1] ? { taxonomyId: parts[0], categoryId: parts[1], cents: Number(parts[2]) } : null),
+    '|', undefined, true,
   );
 }
 
