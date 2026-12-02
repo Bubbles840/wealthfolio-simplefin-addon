@@ -8,6 +8,7 @@ import { runSyncCore } from '../../shared/sync-core.js';
 import { getNativeUncategorizedByMonthAccount, getNativeSpendDailyTotals, getNativeWealthfolioSpending, getNativeWealthfolioSpendingBetween, getNativeWealthfolioBudgets, getNativeWealthfolioTopSpending, getNativeUncategorizedSpending, getNativeCategorizedSpending, getNativeSpendingCategories, getNativeTxSearchRows, getNativeBudgetSpend, getNativeSpendingHistoryStart } from './sqlite-native.js';
 import { getNativeAuditSettings } from './sqlite-audit.js';
 import { ingestAmazonMail } from './amazon-mail.js';
+import { AMAZON_ITEMS_EXPIRED } from './amazon-items-menu.js';
 import { rewriteCardBookkeeping } from './card-bookkeeping-rewrite.js';
 import { fileCardOpeningDebts } from './opening-balance-category.js';
 import { runDateRepair } from './date-repair.js';
@@ -92,6 +93,7 @@ vi.mock('./sqlite-native.js', () => ({
   // #50's database check; createWealthfolioClient's verify reads it.
   getNativeAccountIds: vi.fn(() => []),
   getNativeRuleCategorizedAmazonRows: vi.fn(() => []),
+  getNativeActivitySplits: vi.fn(() => []),
   // v1.48 drill-down reader — bound by cubeBuildDeps, so it must exist here.
   getNativeDrillRows: vi.fn(() => []),
   // The categorized mirror: read by both menus' Undo before it un-files
@@ -516,6 +518,51 @@ describe('runCompanionSync', () => {
       expect(vi.mocked(runSyncCore).mock.calls[0][2]).toMatchObject({ force: true });
     } finally {
       delete process.env.MIN_SYNC_INTERVAL_HOURS;
+    }
+  });
+
+  it('files an Amazon items charge after the label filer, from a remembered correction, under the same run (#96)', async () => {
+    const at = new Date(2026, 10, 30, 8, 0, 0);
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(at);
+    const { WealthfolioClient } = await import('./wealthfolio.js');
+    const original = vi.mocked(WealthfolioClient).getMockImplementation();
+    try {
+      const title = "Lands' End Waterproof Insulated Womens Snow Boots, Winter Boots for Women, Black Zip Up, 6.5 Medium";
+      const secrets = new Map<string, string>([
+        ['simplefin_access_url', 'https://user:pass@bridge.simplefin.org/simplefin'],
+        ['account_mapping', JSON.stringify({ 'ACT-9c8d': 'wf-citi' })],
+        ['amazon_order_ledger', JSON.stringify({ '111-0000001-0000001|shipped|5562': {
+          orderId: '111-0000001-0000001', kind: 'shipped', totalCents: 5562, itemCount: 1, labels: [],
+          items: [{ title, quantity: 1, unitCents: 5098 }], emailDate: '2026-11-27', consumedBy: 'ACT-9c8d\u0000TRN-1',
+        } })],
+        ['amazon_item_filings', JSON.stringify([{ text: title, categoryId: 'cat-clo' }])],
+      ]);
+      const client = new (WealthfolioClient as any)();
+      client.getAddonSecret = vi.fn(async (_a: string, key: string) => secrets.get(key) ?? null);
+      client.setAddonSecret = vi.fn(async (_a: string, key: string, val: string) => { secrets.set(key, val); });
+      client.assignActivityCategory = vi.fn(async () => {});
+      vi.mocked(WealthfolioClient).mockImplementation(function () { return client; } as any);
+      vi.mocked(getNativeUncategorizedSpending).mockReturnValue([{
+        activityId: 'a1', wfAccountId: 'wf-citi', notes: "AMAZON MKTPL*BB1 · Amazon: items — Lands' End Waterproof Insulated Womens Snow Boots, Winter · TRN-1",
+        amountCents: 5562, date: '2026-11-28', accountName: 'Citi', direction: 'out', incomeEligible: false,
+      }] as any);
+      vi.mocked(getNativeSpendingCategories).mockReturnValue([{ id: 'cat-clo', name: 'Clothing', parentId: null, parentName: null }] as any);
+
+      await runCompanionSync();
+
+      expect(client.assignActivityCategory).toHaveBeenCalledWith('a1', 'spending_categories', 'cat-clo');
+      const sink = vi.mocked(runSyncCore).mock.calls[0][2]!.changeLog!;
+      const bucket = JSON.parse(secrets.get('change_log.companion.2026-11')!);
+      expect(bucket.entries).toEqual([expect.objectContaining({
+        kind: 'amazon-items-filed', run: sink.run, actor: 'auto', summary: 'Filed AMAZON MKTPL*BB1 under Clothing (Amazon items)',
+        subject: expect.objectContaining({ txKeys: ['ACT-9c8d\u0000TRN-1'] }),
+      })]);
+    } finally {
+      vi.mocked(getNativeUncategorizedSpending).mockReturnValue([]);
+      vi.mocked(getNativeSpendingCategories).mockReturnValue([]);
+      vi.mocked(WealthfolioClient).mockImplementation(original!);
+      vi.useRealTimers();
     }
   });
 
@@ -3072,6 +3119,13 @@ describe('buildTelegramCommandHandler', () => {
       const ui = { edit: vi.fn(async () => {}), answer: vi.fn(async () => {}), send: vi.fn(async () => {}) };
       await deps.onMenuCallback!({ data: 'cz:sb:o', chatId: 1, messageId: 2 }, ui);
       expect((ui.send.mock.calls[0] as unknown as [string])[0]).toContain('💳 *Subscriptions*');
+    });
+    it('cz:ai: taps reach the Amazon items menu, not the transaction menu (#96)', async () => {
+      const { client } = clientFor([]);
+      const deps = buildTelegramListenerDeps(client);
+      const ui = { edit: vi.fn(async () => {}), answer: vi.fn(async () => {}), send: vi.fn(async () => {}) };
+      await deps.onMenuCallback!({ data: 'cz:ai:o:999', chatId: 1, messageId: 2 }, ui);
+      expect(ui.answer).toHaveBeenCalledWith(AMAZON_ITEMS_EXPIRED);
     });
   });
 

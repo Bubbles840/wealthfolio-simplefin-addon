@@ -630,6 +630,23 @@ describe('sqlite-native', () => {
         cleanup();
       }
     });
+    it('leaves out a split row, whose categories are on its lines (#96)', () => {
+      const { path, cleanup } = makeTestDb();
+      try {
+        const db = new DatabaseSync(path);
+        db.exec(`
+          INSERT INTO taxonomy_categories (id, name, parent_id) VALUES ('c', 'Online Shopping', NULL);
+          INSERT INTO activities (id, amount, activity_date, activity_type, notes) VALUES
+            ('rule', '87.41', '2026-09-15T00:00:00Z', 'WITHDRAWAL', 'AMAZON MKTPL · Amazon: items — Boots + Fish Oil · TRN-1');
+          INSERT INTO activity_taxonomy_assignments (activity_id, category_id, taxonomy_id, source) VALUES ('rule', 'c', 'spending_categories', 'rule');
+          INSERT INTO spending_activity_splits (id, activity_id, taxonomy_id, category_id, amount, sort_order) VALUES ('s1', 'rule', 'spending_categories', 'c', '87.41', 0);
+        `);
+        db.close();
+        expect(getNativeRuleCategorizedAmazonRows(path, '2026-08-01', '2026-10-01')).toEqual([]);
+      } finally {
+        cleanup();
+      }
+    });
   });
 
   describe('getNativeUncategorizedSpending', () => {

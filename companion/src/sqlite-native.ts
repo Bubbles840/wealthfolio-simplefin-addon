@@ -677,6 +677,10 @@ export function getNativeRuleCategorizedAmazonRows(
 ): NativeRuleCategorizedAmazonRow[] {
   if (!dbPath || !existsSync(dbPath)) return [];
   if (!validDateBounds(startInclusive, endExclusive)) return [];
+  // A split row is filed on its lines (in any taxonomy): its own assignment is not what the filers would replace.
+  const NOT_SPLIT = hasSpendingSplits(dbPath)
+    ? 'AND NOT EXISTS (SELECT 1 FROM spending_activity_splits s WHERE s.activity_id = a.id)'
+    : '';
   const query = `
     SELECT a.id AS activity_id, COALESCE(a.notes, '') AS notes, COALESCE(a.account_id, '') AS account_id,
            COALESCE(ac.name, '') AS account_name, ROUND(ABS(CAST(a.amount AS REAL)) * 100) AS amount_cents,
@@ -694,6 +698,7 @@ export function getNativeRuleCategorizedAmazonRows(
       AND COALESCE(a.notes, '') LIKE '%· Amazon:%'
       AND a.activity_date >= '${startInclusive}'
       AND a.activity_date < '${endExclusive}'
+      ${NOT_SPLIT}
     ORDER BY a.activity_date DESC, a.id;
   `;
   const rows = queryNativeDb<Record<string, unknown>>(
