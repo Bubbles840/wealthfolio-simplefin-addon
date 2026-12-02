@@ -4,13 +4,13 @@
  * Reading Amazon's order emails, and turning their category label into one of
  * Wealthfolio's own categories.
  *
- * WHY THIS IS ONLY ABOUT CATEGORIES. Until 2026-07-08 these emails carried item
- * names, quantities and unit prices, and the original goal was to split one
- * Amazon charge into a row per item. Amazon removed all of it: the body now has a
- * category label, a total, an item count and a link, in both the HTML and
- * plain-text parts. Splitting needs per-item prices, so it is not hard now — it is
- * impossible from this source. What is left is enough to categorize the charge,
- * which needs no splitting and therefore never touches reconciliation.
+ * WHY THIS WAS ONLY ABOUT CATEGORIES. Until 2026-07-08 these emails carried item
+ * names, quantities and unit prices; Amazon then removed all of it and left a
+ * category label, a total and an item count, which is enough to categorize a
+ * charge without splitting it. Since ~2026-11-17 the category line is gone, but
+ * item titles are back (whole only in the image's alt text), with a quantity and
+ * a unit price per item. A copy with a category line is still read the old way
+ * and wins; a copy without one is read by its items (`itemOrders`).
  *
  * Host-agnostic on purpose (no IMAP, no fetch, no Node APIs): the companion reads
  * the mailbox, but the addon shows the label→category mapping, so both import this.
@@ -24,7 +24,7 @@ export interface AmazonOrderRecord {
   /** Integer cents — the figure to match a bank charge against. */
   totalCents: number;
   itemCount: number;
-  /** One entry, or several for a mixed order (`Home Improvement and Skincare`). */
+  /** One entry, or several for a mixed order (`Home Improvement and Skincare`). `[]` for an order read from its items. */
   labels: string[];
   /**
    * True when Amazon withheld part of the category list.
@@ -35,7 +35,15 @@ export interface AmazonOrderRecord {
    * would confidently categorize an order it can only partly see.
    */
   partial?: boolean;
+  /** The items, for an order read from the November 2026 layout (no category line); itemCount is their quantities' sum. */
+  items?: AmazonItem[];
 }
+
+/** One line of an order: its title, how many, and the unit price when one could be read. */
+export interface AmazonItem { title: string; quantity: number; unitCents: number | null }
+
+/** Longest title kept; the rest is noise to the categorizer and the note. */
+export const AMAZON_ITEM_TITLE_MAX = 150;
 
 /**
  * Amazon wraps parts of these emails in Unicode BIDI controls — U+202B before the
@@ -303,7 +311,106 @@ export function parseAmazonEmail(input: string | AmazonMailParts): AmazonOrderRe
   if (!kind) return [];
   const ids = [...new Set(bodies.flatMap(orderIdsIn))];
   if (ids.length === 0) return [];
-  return ids.length === 1 ? singleOrder(ids[0], kind, subject, bodies) : severalOrders(kind, bodies);
+  const old = ids.length === 1 ? singleOrder(ids[0], kind, subject, bodies) : severalOrders(kind, bodies);
+  return old.length > 0 ? old : itemOrders(kind, bodies);
+}
+
+const QUANTITY_LINE = /^Quantity:\s*(\d+)$/i;
+/** `[title]`, alone or with Outlook's `<link>` after it. */
+const BRACKETED_LINE = /^\[(.+)\](?:<[^>]*>?)?$/;
+/** The shipment tracker's images: never a product. */
+const TRACKER_LINE = /^\[(?:Completed|Pending|Header for shipment tracker)\]/i;
+/** `$5098`: with no decimal point the last two digits are cents. */
+const PRICE_WHOLE = /^\$\s*(\d+)$/;
+const PRICE_DECIMAL = /^(?:\$\s*([\d,]+\.\d+)|([\d,]+\.\d+)\s*USD)$/i;
+const isPriceLine = (l: string) => l === '$' || PRICE_WHOLE.test(l) || PRICE_DECIMAL.test(l);
+
+/** The first copy (HTML first) whose items read, checked against every other copy's total. */
+function itemOrders(kind: AmazonOrderRecord['kind'], bodies: string[]): AmazonOrderRecord[] {
+  for (let i = 0; i < bodies.length; i++) {
+    if (findItemLine(bodies[i], 'first')) continue; // a category line: the old reader's copy
+    const records = readItemCopy(bodies[i], kind);
+    if (records.length === 0) continue;
+    const others = bodies.filter((_, j) => j !== i);
+    const agreed = records.length === 1
+      ? others.every((b) => { const t = copyTotal(b); return t === null || t === records[0].totalCents; })
+      : others.map(totalsByOrder).every((t) => records.every((r) => !t.has(r.orderId) || t.get(r.orderId) === r.totalCents));
+    return agreed ? records : [];
+  }
+  return [];
+}
+
+function readItemCopy(text: string, kind: AmazonOrderRecord['kind']): AmazonOrderRecord[] {
+  const lines = text.split('\n').map((l) => l.trim()).filter((l) => l !== '');
+  const starts = lines.flatMap((l, i) => (/Order\s*#/.test(l) ? [i] : []));
+  if (starts.length === 0) return [];
+  // An item above every order number belongs to no order: nothing here can be trusted.
+  if (lines.slice(0, starts[0]).some((l) => QUANTITY_LINE.test(l))) return [];
+  const records: AmazonOrderRecord[] = [];
+  for (let k = 0; k < starts.length; k++) {
+    const chunk = lines.slice(starts[k], starts[k + 1] ?? lines.length);
+    const items = chunkItems(chunk);
+    if (items === null) return [];
+    if (items.length === 0) continue;
+    const joined = chunk.join('\n');
+    const orderId = ORDER_ID.exec(joined)?.[1];
+    const total = copyTotal(joined);
+    // Each order needs its own number and total; an order without one voids the copy.
+    if (!orderId || typeof total !== 'number' || records.some((r) => r.orderId === orderId)) return [];
+    records.push({ orderId, kind, totalCents: total, itemCount: items.reduce((s, i) => s + i.quantity, 0), labels: [], items });
+  }
+  return records;
+}
+
+/** Each `Quantity:` line ends an item; its title is above it, after the order line or the previous item. Null: an item with no title. */
+function chunkItems(chunk: readonly string[]): AmazonItem[] | null {
+  const items: AmazonItem[] = [];
+  let from = 1;
+  for (let i = 1; i < chunk.length; i++) {
+    const q = QUANTITY_LINE.exec(chunk[i]);
+    if (!q) continue;
+    const title = itemTitle(chunk.slice(from, i));
+    if (!title) return null;
+    items.push({ title, quantity: Number(q[1]), unitCents: unitPrice(chunk.slice(i + 1)) });
+    from = i + 1;
+  }
+  return items;
+}
+
+function itemTitle(stretch: readonly string[]): string | null {
+  for (let i = stretch.length - 1; i >= 0; i--) {
+    if (TRACKER_LINE.test(stretch[i])) continue;
+    const b = BRACKETED_LINE.exec(stretch[i]);
+    if (b) return cleanTitle(b[1].replace(/\s+\|\s*(?:\.\.\.|…)$/, ''));
+  }
+  for (let i = stretch.length - 1; i >= 0; i--) {
+    const l = stretch[i];
+    if (l.startsWith('[') || isPriceLine(l) || !/[a-z]/i.test(l)) continue;
+    return cleanTitle(l.replace(/<https?:[^>]*>?/gi, ''));
+  }
+  return null;
+}
+
+function cleanTitle(t: string): string | null {
+  return t.replace(/\s*(?:\.\.\.|…)$/, '').trim().slice(0, AMAZON_ITEM_TITLE_MAX).trim() || null;
+}
+
+/** The first price after an item's quantity, before the next item or any total. */
+function unitPrice(after: readonly string[]): number | null {
+  for (let i = 0; i < after.length; i++) {
+    const l = after[i];
+    if (QUANTITY_LINE.test(l) || l.startsWith('[') || /\btotal\b/i.test(l)) return null;
+    const whole = PRICE_WHOLE.exec(l);
+    if (whole) return Number(whole[1]);
+    const dec = PRICE_DECIMAL.exec(l);
+    if (dec) return Math.round(parseFloat((dec[1] ?? dec[2]).replace(/,/g, '')) * 100);
+    if (l === '$') {
+      const dollars = after[i + 1] ?? '';
+      const cents = after[i + 2] ?? '';
+      return /^[\d,]+$/.test(dollars) && /^\d{2}$/.test(cents) ? Number(dollars.replace(/,/g, '')) * 100 + Number(cents) : null;
+    }
+  }
+  return null;
 }
 
 function singleOrder(

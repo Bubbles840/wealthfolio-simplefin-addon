@@ -1,0 +1,25 @@
+{
+  "note": "Issue #96 (InvestorGadget), Outlook.com-forwarded plain copy of a Shipped notice, redacted as the card now redacts. Since ~2026-11-17: no category line; the title is whole only in the bracketed image alt; the unit price has no decimal point.",
+  "subject": "Shipped: \"Lands' End Waterproof...\"",
+  "plain": [
+    "From: Amazon.com <shipment-tracking@amazon.com>",
+    "Subject: Shipped: \"Lands' End Waterproof...\"",
+    "Jordan, your Black Friday Deals package is on the way!",
+    "Arriving tomorrow",
+    "Jordan - SPRINGFIELD, IL",
+    "Order # 111-0000001-0000001",
+    "Track package<https://www.amazon.com/gp/r.html",
+    "[Lands' End Waterproof Insulated Womens Snow Boots, Winter Boots for Women, Black Zip Up, 6.5 Medium]<https://www.amazon.com/gp/r.html",
+    "Quantity: 1",
+    "$5098",
+    "Total   $55.62"
+  ],
+  "html": [],
+  "expect": {
+    "status": "orders",
+    "orders": [{
+      "orderId": "111-0000001-0000001", "kind": "shipped", "totalCents": 5562, "itemCount": 1, "labels": [],
+      "items": [{ "title": "Lands' End Waterproof Insulated Womens Snow Boots, Winter Boots for Women, Black Zip Up, 6.5 Medium", "quantity": 1, "unitCents": 5098 }]
+    }]
+  }
+}

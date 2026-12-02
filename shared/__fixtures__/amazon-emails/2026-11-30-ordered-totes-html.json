@@ -1,0 +1,30 @@
+{
+  "note": "Synthetic HTML-as-text copy of issue #96's order confirmation: [alt] lines, prices in three nodes, the visible titles cut short.",
+  "subject": "Ordered: \"SCOUT 3 Boys Zip Tote -...\" and 3 more items",
+  "plain": [],
+  "html": [
+    "[Amazon]", "Your Orders", "Your Account", "Buy Again",
+    "Jordan, you scored some great Cyber Monday Deals!",
+    "[Header for shipment tracker]",
+    "[Completed]", "Ordered", "[Pending]", "Shipped", "[Pending]", "Out for delivery", "[Pending]", "Delivered",
+    "Arriving Wednesday", "Jordan - SPRINGFIELD, IL",
+    "Order #", "111-0000001-0000001", "View or edit order",
+    "[SCOUT Bagette Market Tote - Large Reusable Grocery Bag - Nantucket Navy | ...]",
+    "SCOUT Bagette Market Tote - Large...",
+    "Quantity: 3", "$", "24", "50",
+    "[SCOUT 3 Boys Zip Tote - Large Utility Tote, Zips Shut- Montauk Mint | ...]",
+    "SCOUT 3 Boys Zip Tote - Large Uti...",
+    "Quantity: 1", "$", "48", "30",
+    "Grand Total:", "$132.89"
+  ],
+  "expect": {
+    "status": "orders",
+    "orders": [{
+      "orderId": "111-0000001-0000001", "kind": "ordered", "totalCents": 13289, "itemCount": 4, "labels": [],
+      "items": [
+        { "title": "SCOUT Bagette Market Tote - Large Reusable Grocery Bag - Nantucket Navy", "quantity": 3, "unitCents": 2450 },
+        { "title": "SCOUT 3 Boys Zip Tote - Large Utility Tote, Zips Shut- Montauk Mint", "quantity": 1, "unitCents": 4830 }
+      ]
+    }]
+  }
+}
