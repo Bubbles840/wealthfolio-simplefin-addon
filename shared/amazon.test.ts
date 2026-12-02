@@ -920,6 +920,30 @@ describe('the November 2026 layout: item titles and no category line (#96)', () 
       const [order] = read([A, '[100 Pack Zip Ties, Black]', 'Quantity: 1', '$999', 'Total $10.69'], 'Ordered: 100 Pack Zip Ties... and 2 more items');
       expect(order).toMatchObject({ labels: [], items: [{ title: '100 Pack Zip Ties, Black', quantity: 1, unitCents: 999 }] });
     });
+
+    it('never joins a price\'s cents line and the next title into a category line', () => {
+      // The HTML writes a price as `$` / `50` / `98`; an item with no alt line and a
+      // title ending in "Items" comes next. `98 Kitchen Storage Items` is not a line.
+      const html = ['Order #', '111-0000001-0000001', 'Track package', '[Boots]', 'Boots...', 'Quantity: 1', '$', '50', '98',
+        'Kitchen Storage Items', 'Quantity: 1', '$', '4', '99', 'Total', '$55.97'];
+      const boots = { title: 'Boots', quantity: 1, unitCents: 5098 };
+      const expected = [{
+        orderId: '111-0000001-0000001', kind: 'shipped', totalCents: 5597, itemCount: 2, labels: [],
+        items: [boots, { title: 'Kitchen Storage Items', quantity: 1, unitCents: 499 }],
+      }];
+      expect(parseAmazonEmail({ subject: 'Shipped: "Boots..."', html: html.join('\n') })).toEqual(expected);
+      expect(parseAmazonEmail({ subject: 'Shipped: "Boots..."', html: [...html.slice(0, 9), '', ' ', ...html.slice(9)].join('\n') }))
+        .toEqual(expected);
+      expect(read([A, '[Boots]', 'Quantity: 1', '$', '50', '98', 'Drawer Organizer for Small Items', 'Quantity: 2', '$', '4', '99',
+        'Grand Total:', '$60.96'], 'Ordered: "x"')).toEqual([{
+        orderId: '111-0000001-0000001', kind: 'ordered', totalCents: 6096, itemCount: 3, labels: [],
+        items: [boots, { title: 'Drawer Organizer for Small Items', quantity: 2, unitCents: 499 }],
+      }]);
+    });
+
+    it('voids the copy on an unreadable quantity above the first order number', () => {
+      expect(read(['[Socks]', 'Quantity: 0', '$999', A, '[Hat]', 'Quantity: 1', '$1500', 'Total $15.00'])).toEqual([]);
+    });
   });
 
   it('reports such an email as orders, so it is marked read', () => {

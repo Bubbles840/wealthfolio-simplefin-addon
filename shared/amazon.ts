@@ -75,9 +75,14 @@ const ORDER_ID_ALL = new RegExp(ORDER_ID.source, 'g');
  * Note the subject line is a THIRD wording ("6 Home Improvement, Bath, and other
  * items"). Only the body is parsed, so it does not matter — worth recording because
  * writing a pattern from the subject produces something that never matches.
+ *
+ * A category line is ONE line: `[^\S\n]`, never `\s`, which spans newlines. The
+ * Nov 2026 HTML writes a price as `$` / `50` / `98`, and with `\s` that cents line
+ * plus the next item's title (`Kitchen Storage Items`) read as 98 items labelled
+ * `Kitchen Storage` — a wrong label on a real charge.
  */
-const ITEM_BREAKDOWN = /^\s*(\d+)\s+items?\s*:\s*(.+?)\s*$/im;
-const ITEM_SUFFIX = /^\s*(\d+)\s+(.+?)\s+items?\s*$/im;
+const ITEM_BREAKDOWN = /^[^\S\n]*(\d+)[^\S\n]+items?[^\S\n]*:[^\S\n]*(.+?)[^\S\n]*$/im;
+const ITEM_SUFFIX = /^[^\S\n]*(\d+)[^\S\n]+(.+?)[^\S\n]+items?[^\S\n]*$/im;
 /**
  * `Grand Total:\t$21.18` on a confirmation, `Total\t$10.55` on a shipment — the
  * `$` form used until ~Aug 2026. Since then Amazon also writes the amount with no
@@ -394,8 +399,9 @@ function readItemCopy(text: string, kind: AmazonOrderRecord['kind']): AmazonOrde
   const lines = text.split('\n').map((l) => l.trim()).filter((l) => l !== '');
   const starts = lines.flatMap((l, i) => (/Order\s*#/.test(l) ? [i] : []));
   if (starts.length === 0) return [];
-  // An item above every order number belongs to no order: nothing here can be trusted.
-  if (lines.slice(0, starts[0]).some((l) => QUANTITY_LINE.test(l))) return [];
+  // An item above every order number belongs to no order, and an unreadable
+  // quantity there is no better (see QUANTITY_START): nothing here can be trusted.
+  if (lines.slice(0, starts[0]).some((l) => QUANTITY_START.test(l))) return [];
   const records: AmazonOrderRecord[] = [];
   for (let k = 0; k < starts.length; k++) {
     const chunk = lines.slice(starts[k], starts[k + 1] ?? lines.length);
