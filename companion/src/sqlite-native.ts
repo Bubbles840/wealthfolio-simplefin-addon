@@ -669,6 +669,12 @@ export interface NativeRuleCategorizedAmazonRow {
  * Amazon charges the order emails have labelled (`· Amazon: <label>` in the
  * note) whose spending category was set by a categorization RULE — the
  * fallback `fileAmazonCharges` replaces with the label's category.
+ *
+ * In the Spending page's accounts only, as the uncategorised list
+ * (IN_SPENDING_SCOPE): Wealthfolio refuses a category anywhere else, so a
+ * charge there would be offered every sync and refused every time — and,
+ * for an items note (#96), asked of the model again on every sync of its
+ * 60-day window.
  */
 export function getNativeRuleCategorizedAmazonRows(
   dbPath: string,
@@ -698,6 +704,7 @@ export function getNativeRuleCategorizedAmazonRows(
       AND COALESCE(a.notes, '') LIKE '%· Amazon:%'
       AND a.activity_date >= '${startInclusive}'
       AND a.activity_date < '${endExclusive}'
+      ${IN_SPENDING_SCOPE}
       ${NOT_SPLIT}
     ORDER BY a.activity_date DESC, a.id;
   `;

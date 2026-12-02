@@ -647,6 +647,31 @@ describe('sqlite-native', () => {
         cleanup();
       }
     });
+    it("leaves out an account Wealthfolio's Spending page doesn't track: a category there is refused (#96)", () => {
+      const { path, cleanup } = makeTestDb();
+      try {
+        const db = new DatabaseSync(path);
+        db.exec(`
+          INSERT INTO accounts (id, name, account_type) VALUES ('acct-untracked', 'Brokerage cash', 'CASH');
+          INSERT INTO taxonomy_categories (id, name, parent_id) VALUES ('c', 'Online Shopping', NULL);
+          INSERT INTO activities (id, amount, activity_date, activity_type, notes, account_id) VALUES
+            ('tracked', '10.80', '2026-09-15T00:00:00Z', 'WITHDRAWAL', 'AMAZON MKTPL · Amazon: items — Boots · TRN-1', 'acct-cash'),
+            ('untracked', '20.00', '2026-09-15T00:00:00Z', 'WITHDRAWAL', 'AMAZON MKTPL · Amazon: items — Socks · TRN-2', 'acct-untracked');
+          INSERT INTO activity_taxonomy_assignments (activity_id, category_id, taxonomy_id, source) VALUES
+            ('tracked', 'c', 'spending_categories', 'rule'),
+            ('untracked', 'c', 'spending_categories', 'rule');
+        `);
+        db.close();
+        expect(getNativeRuleCategorizedAmazonRows(path, '2026-08-01', '2026-10-01').map((r) => r.activityId)).toEqual(['tracked']);
+        // Spending off: Wealthfolio files nothing, so nothing is offered.
+        const off = new DatabaseSync(path);
+        off.exec(`UPDATE app_settings SET setting_value = 'false' WHERE setting_key = 'spending.enabled'`);
+        off.close();
+        expect(getNativeRuleCategorizedAmazonRows(path, '2026-08-01', '2026-10-01')).toEqual([]);
+      } finally {
+        cleanup();
+      }
+    });
   });
 
   describe('getNativeUncategorizedSpending', () => {
