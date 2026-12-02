@@ -308,6 +308,19 @@ export function companionReadsOpenAiReceipts(companionVersion: string | null): b
 }
 
 /**
+ * The first release whose companion reads the item names from Amazon's emails,
+ * writes them into the charge's note and (with the receipt reader) files by
+ * them. An older companion never reads items or asks the model, so the card
+ * offers the switch only with one this new. Raise to the release that ships this.
+ */
+export const AMAZON_ITEMS_SINCE = '1.80.0';
+
+/** No companion (null) is false: the switch is offered only with one this new. */
+export function companionFilesAmazonItems(companionVersion: string | null): boolean {
+  return companionVersion !== null && isAtLeastVersion(companionVersion.trim(), AMAZON_ITEMS_SINCE);
+}
+
+/**
  * The first release whose companion files an Amazon label under a
  * subcategory (`findAmazonCategory`, shared/amazon-config.ts). An older one
  * looks a stored `Parent / Child` up as a plain name, finds nothing and files

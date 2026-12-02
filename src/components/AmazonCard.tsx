@@ -14,7 +14,7 @@ import {
 import type { CategoryCatalogEntry, SecretsStore } from '../utils/secrets';
 import type { AmazonMailSample, AmazonMailSamples, AmazonMailStatus } from '../../shared/status-keys';
 import { amazonSamplesAsFixtureText } from '../../shared/amazon-sample';
-import { companionFilesAmazonSubcategories } from '../../shared/version';
+import { companionFilesAmazonItems, companionFilesAmazonSubcategories } from '../../shared/version';
 import { SYNC_BOOKKEEPING_CATEGORY } from '../../shared/bookkeeping-filing';
 import { OPENING_BALANCES_CATEGORY } from '../../shared/sync-core';
 
@@ -38,6 +38,8 @@ export interface AmazonDraft {
   password: string;
   defaultCategory: string;
   overrides: Record<string, string>;
+  /** File by the receipt reader's model's reading of the items (default on). */
+  itemCategoriesFromModel: boolean;
 }
 
 const EMPTY_AMAZON_DRAFT: AmazonDraft = {
@@ -46,6 +48,7 @@ const EMPTY_AMAZON_DRAFT: AmazonDraft = {
   password: '',
   defaultCategory: DEFAULT_AMAZON_CATEGORY,
   overrides: {},
+  itemCategoriesFromModel: true,
 };
 
 /**
@@ -77,6 +80,8 @@ export interface AmazonDraftState {
   samples?: AmazonMailSamples | null;
   /** Has the stored config been read yet? Distinguishes "loading" from "not set
    *  up", which the collapsed summary says out loud. */
+  /** A saved model address and switched on: the switch is offered only then. */
+  receiptReaderOn?: boolean;
   loaded: boolean;
   dirty: boolean;
   configured: boolean;
@@ -96,6 +101,7 @@ export function useAmazonDraft(store: SecretsStore): AmazonDraftState {
   const [labels, setLabels] = useState<AmazonLabelCatalog>({});
   const [mailStatus, setMailStatus] = useState<AmazonMailStatus | null>(null);
   const [samples, setSamples] = useState<AmazonMailSamples | null>(null);
+  const [receiptReaderOn, setReceiptReaderOn] = useState(false);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -109,8 +115,10 @@ export function useAmazonDraft(store: SecretsStore): AmazonDraftState {
       // Optional-called: a store (or test double) from before the samples
       // existed has no such method, and must read as "nothing to show".
       store.getAmazonMailSamples?.() ?? null,
+      // Optional-called too: only the switch's visibility reads it.
+      store.getReceiptReaderConfig?.() ?? null,
     ])
-      .then(([cfg, seen, status, unreadable]) => {
+      .then(([cfg, seen, status, unreadable, reader]) => {
         if (cfg) {
           const stored: AmazonDraft = {
             host: cfg.host || 'imap.gmail.com',
@@ -118,6 +126,7 @@ export function useAmazonDraft(store: SecretsStore): AmazonDraftState {
             password: cfg.password ?? '',
             defaultCategory: cfg.defaultCategory || DEFAULT_AMAZON_CATEGORY,
             overrides: cfg.labelOverrides ?? {},
+            itemCategoriesFromModel: cfg.itemCategoriesFromModel !== false,
           };
           setDraft(stored);
           setSaved(stored);
@@ -125,6 +134,7 @@ export function useAmazonDraft(store: SecretsStore): AmazonDraftState {
         setLabels(seen);
         setMailStatus(status);
         setSamples(unreadable ?? null);
+        setReceiptReaderOn(!!reader && reader.enabled !== false && !!reader.url.trim());
       })
       .catch(() => {})
       .finally(() => setLoaded(true));
@@ -138,7 +148,11 @@ export function useAmazonDraft(store: SecretsStore): AmazonDraftState {
   );
 
   const save = useCallback(async () => {
+    // Merged into what is stored: the secret holds the mailbox password and
+    // fields this card does not edit (`port`), and a whole-object write would drop them.
+    const stored = (await store.getAmazonConfig().catch(() => null)) ?? {};
     await store.setAmazonConfig({
+      ...stored,
       enabled: true,
       host: draft.host,
       user: draft.user,
@@ -146,6 +160,7 @@ export function useAmazonDraft(store: SecretsStore): AmazonDraftState {
       password: normalizeAppPassword(draft.password),
       defaultCategory: draft.defaultCategory,
       labelOverrides: draft.overrides,
+      itemCategoriesFromModel: draft.itemCategoriesFromModel,
     } satisfies AmazonMailConfig);
     setSaved(draft);
   }, [draft, store]);
@@ -156,6 +171,7 @@ export function useAmazonDraft(store: SecretsStore): AmazonDraftState {
     labels,
     mailStatus,
     samples,
+    receiptReaderOn,
     loaded,
     dirty: JSON.stringify(draft) !== JSON.stringify(saved),
     configured: !!(draft.host && draft.user && draft.password),
@@ -185,7 +201,10 @@ export function AmazonCard({
   companionVersion = null,
 }: Props) {
   const { draft, patch, labels, mailStatus, samples, loaded, dirty, configured } = amazon;
-  const { host, user, password, defaultCategory, overrides } = draft;
+  const { host, user, password, defaultCategory, overrides, itemCategoriesFromModel } = draft;
+  // Offered only when the model could actually be asked: a reader that is set
+  // up and on, and a companion that reads the items at all.
+  const modelSwitch = !!amazon.receiptReaderOn && companionFilesAmazonItems(companionVersion);
   /** `{ text, tone }` like every other status line in the addon: the ✅ this
    *  message used to open with was its only success signal, so dropping the
    *  emoji without a tone would have left it the one status that says nothing
@@ -298,8 +317,26 @@ export function AmazonCard({
 
       <div className="sfin-subtle" style={{ marginBottom: 12 }}>
         A bank charge reads <code>AMAZON.COM*MB3T81</code> and says nothing about what
-        you bought. Amazon's order emails name the category, so forwarding those to a
-        throwaway mailbox lets the companion label each Amazon charge automatically.
+        you bought. Amazon&apos;s emails list what you bought, so forwarding those to a
+        throwaway mailbox lets the companion write the item names into each Amazon charge&apos;s note.
+      </div>
+
+      <div style={{ marginBottom: 12 }}>
+        {modelSwitch && (
+          <label className="sfin-subtle">
+            <input
+              type="checkbox"
+              checked={itemCategoriesFromModel}
+              onChange={(e) => patch({ itemCategoriesFromModel: e.target.checked })}
+            />
+            {' '}Pick categories with the receipt reader&apos;s model
+          </label>
+        )}
+        <div className="sfin-subtle">
+          {modelSwitch && itemCategoriesFromModel
+            ? 'Each charge is filed under its items\' categories (split when they differ), and Telegram lists what was filed.'
+            : 'Charges keep their item names; categories come from you or your Wealthfolio rules.'}
+        </div>
       </div>
 
       <div className="sfin-disc-inset" style={{ marginBottom: 12 }}>

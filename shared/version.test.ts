@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import {
-  AMAZON_SUBCATEGORIES_SINCE, companionFilesAmazonSubcategories,
+  AMAZON_ITEMS_SINCE, AMAZON_SUBCATEGORIES_SINCE, companionFilesAmazonItems, companionFilesAmazonSubcategories,
   addonUnderstandsDividends, companionReadsOpenAiReceipts, companionReadsReceipts, companionUnderstandsDividends, RECEIPTS_SINCE,
   companionSendsToHomeAssistant, companionUnderstandsIgnoreRules, companionUnderstandsLoanBalances, companionUnderstandsRelinks,
   DIVIDEND_SECURITIES_SINCE, HOME_ASSISTANT_SINCE, OPENAI_RECEIPTS_SINCE,
@@ -182,5 +182,15 @@ describe('companionReadsOpenAiReceipts', () => {
     expect(companionReadsOpenAiReceipts(OPENAI_RECEIPTS_SINCE)).toBe(true);
     expect(companionReadsOpenAiReceipts(`${maj}.${min - 1}.9`)).toBe(false);
     expect(companionReadsOpenAiReceipts(null)).toBe(false);
+  });
+});
+
+describe('companionFilesAmazonItems (#96)', () => {
+  it('needs a companion of 1.80.0 or newer', () => {
+    expect(AMAZON_ITEMS_SINCE).toBe('1.80.0');
+    expect(companionFilesAmazonItems('1.80.0')).toBe(true);
+    expect(companionFilesAmazonItems(' 1.81.2 ')).toBe(true);
+    expect(companionFilesAmazonItems('1.79.0')).toBe(false);
+    expect(companionFilesAmazonItems(null)).toBe(false);
   });
 });

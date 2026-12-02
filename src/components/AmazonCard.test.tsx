@@ -486,3 +486,46 @@ describe('AmazonCard unparsed-mail warning', () => {
     expect(await screen.findByText(/2 emails unread/i)).toBeTruthy();
   });
 });
+
+describe('AmazonCard item names (#96)', () => {
+  const READER_ON = { enabled: true, url: 'http://mac:11434', model: 'm' };
+  function withReader(reader: object | null, over: Record<string, any> = {}) {
+    const props = makeProps(over);
+    (props.store as any).getAmazonConfig = vi.fn(async () => ({ host: 'imap.gmail.com', user: 'r@g.com', password: 'x', port: 1993 }));
+    (props.store as any).getReceiptReaderConfig = vi.fn(async () => reader ?? { enabled: true, url: '', model: 'm' });
+    return props;
+  }
+  const SWITCH = /Pick categories with the receipt reader's model/i;
+
+  it('says the emails list what you bought, and that the titles go into the note', async () => {
+    render(<Harness {...makeProps()} />);
+    expect(await screen.findByText(/Amazon's emails list what you bought/i)).toBeTruthy();
+    expect(screen.getByText(/item names into each Amazon charge's note/i)).toBeTruthy();
+  });
+
+  it('offers the switch, on by default, with the receipt reader set up and a companion that files items', async () => {
+    render(<Harness {...withReader(READER_ON, { companionVersion: '1.80.0' })} />);
+    expect(((await screen.findByLabelText(SWITCH)) as HTMLInputElement).checked).toBe(true);
+  });
+
+  it('offers no switch with an older companion or without the reader, and says where categories come from', async () => {
+    const { unmount } = render(<Harness {...withReader(READER_ON, { companionVersion: '1.79.0' })} />);
+    await screen.findByLabelText(/IMAP server/i);
+    expect(screen.queryByLabelText(SWITCH)).toBeNull();
+    unmount();
+    render(<Harness {...withReader({ ...READER_ON, enabled: false }, { companionVersion: '1.80.0' })} />);
+    expect(await screen.findByText(/categories come from you or your Wealthfolio rules/i)).toBeTruthy();
+    expect(screen.queryByLabelText(SWITCH)).toBeNull();
+  });
+
+  it('saves the switch merged into the stored config, keeping what the card does not edit', async () => {
+    const props = withReader(READER_ON, { companionVersion: '1.80.0' });
+    render(<Harness {...props} />);
+    fireEvent.click(await screen.findByLabelText(SWITCH));
+    fireEvent.click(screen.getByRole('button', { name: /Save Amazon settings/i }));
+    await waitFor(() => expect(props.store.setAmazonConfig).toHaveBeenCalled());
+    expect((props.store.setAmazonConfig as any).mock.calls[0][0]).toMatchObject({
+      host: 'imap.gmail.com', user: 'r@g.com', password: 'x', port: 1993, itemCategoriesFromModel: false,
+    });
+  });
+});
