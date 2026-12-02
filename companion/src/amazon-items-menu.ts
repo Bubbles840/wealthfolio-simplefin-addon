@@ -60,7 +60,11 @@ export interface AmazonItemsMenu {
   onCallback(cb: { data: string }, ui: AmazonItemsMenuUi): Promise<void>;
 }
 
-const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s);
+/** At most `n` characters — counted as characters, not UTF-16 units, so the cut never halves an emoji. */
+const cut = (s: string, n: number) => {
+  const chars = Array.from(s);
+  return chars.length > n ? `${chars.slice(0, n - 1).join('').trimEnd()}…` : s;
+};
 
 function filingLine(c: AmazonItemsCharge): string {
   const f = c.filing;
@@ -139,7 +143,8 @@ export function createAmazonItemsMenu(deps: AmazonItemsMenuDeps): AmazonItemsMen
       inline_keyboard: [
         ...s.charge.items.map((item, n) => {
           const name = nameFor(s, n);
-          return [{ text: cut(name ? `${item.title} · ${name}` : item.title, 60), callback_data: `${P}i:${token}:${n}` }];
+          // The title is cut, never the category: which category an item is under is what the person is checking.
+          return [{ text: name ? `${cut(item.title, 40)} · ${name}` : cut(item.title, 60), callback_data: `${P}i:${token}:${n}` }];
         }),
         [{ text: '« Back', callback_data: `${P}b:${token}` }],
       ],

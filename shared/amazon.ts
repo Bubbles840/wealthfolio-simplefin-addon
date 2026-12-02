@@ -449,7 +449,7 @@ function itemTitle(stretch: readonly string[]): string | null {
   for (const line of stretch) {
     if (TRACKER_LINE.test(line)) continue;
     const b = BRACKETED_LINE.exec(line);
-    const t = b ? cleanTitle(b[1].replace(/\s+\|\s*(?:\.\.\.|…)$/, '')) : null;
+    const t = b ? cleanTitle(withoutCutMark(b[1])) : null;
     if (t && (best === null || t.length > best.length)) best = t;
   }
   if (best) return best;
@@ -461,8 +461,29 @@ function itemTitle(stretch: readonly string[]): string | null {
   return null;
 }
 
+/**
+ * `s` without a final `...` or `…` and the whitespace before it; null when it has none. Trimmed rather than matched
+ * with `\s*…$`, which backtracks over every space of a long run and costs its square.
+ */
+function beforeEllipsis(s: string): string | null {
+  const n = s.endsWith('...') ? 3 : s.endsWith('…') ? 1 : 0;
+  return n === 0 ? null : s.slice(0, s.length - n).trimEnd();
+}
+
+/** A bracketed title without Amazon's ` | ...` cut mark (a `|` after whitespace, then the ellipsis); else unchanged. */
+function withoutCutMark(s: string): string {
+  const head = beforeEllipsis(s);
+  if (head === null || !head.endsWith('|')) return s;
+  const title = head.slice(0, -1);
+  const trimmed = title.trimEnd();
+  return trimmed.length < title.length ? trimmed : s;
+}
+
 function cleanTitle(t: string): string | null {
-  return t.replace(/\s*(?:\.\.\.|…)$/, '').trim().slice(0, AMAZON_ITEM_TITLE_MAX).trim() || null;
+  const s = (beforeEllipsis(t) ?? t).trim();
+  // By characters, not UTF-16 units: a cut through an emoji would leave half of it in the ledger.
+  const chars = Array.from(s);
+  return (chars.length > AMAZON_ITEM_TITLE_MAX ? chars.slice(0, AMAZON_ITEM_TITLE_MAX).join('').trim() : s) || null;
 }
 
 /** The first price after an item's quantity, before the next item or any total. */

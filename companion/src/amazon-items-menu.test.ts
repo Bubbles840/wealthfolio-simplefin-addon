@@ -60,6 +60,12 @@ describe('the Amazon items notice', () => {
     expect(amazonItemsNoticeText([charge({ filing: { categoryId: 'c', categoryName: 'Kids_Toys' } })])).toContain('→ Kids\\_Toys');
   });
 
+  it('shortens a title by characters, never cutting an emoji in half', () => {
+    // The emoji sits where a 40-character cut falls; sliced by UTF-16 units it would leave a lone surrogate.
+    const emoji = { title: `${'x'.repeat(38)}😀 Gift Wrap Set`, quantity: 1, unitCents: 5098 };
+    expect(amazonItemsNoticeText([charge({ items: [emoji] })])).toBe(['*Amazon charges filed*', `• $55.62 ${'x'.repeat(38)}😀… → Clothing`].join('\n'));
+  });
+
   it('says nothing when the model filed nothing', () => {
     expect(amazonItemsNoticeText([charge({ fromModel: false })])).toBeNull();
     expect(make().menu.notice([charge({ fromModel: false })])).toBeNull();
@@ -225,8 +231,9 @@ describe('Change', () => {
     const { menu } = make();
     const u = ui();
     await menu.onCallback({ data: buttons(menu.notice([split()])!.keyboard)[0].callback_data }, u);
+    // The title is cut, never the category it is under.
     expect(buttons(u.edit.mock.calls[0][1]).map((b) => b.text)).toEqual([
-      "Lands' End Waterproof Insulated Womens Snow Boots, Winter B…", 'Nature Made Fish Oil 1000 mg, 250 Softgels · Health', '« Back',
+      "Lands' End Waterproof Insulated Womens… · Clothing", 'Nature Made Fish Oil 1000 mg, 250 Softg… · Health', '« Back',
     ]);
   });
 

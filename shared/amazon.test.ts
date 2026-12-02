@@ -807,6 +807,25 @@ describe('the November 2026 layout: item titles and no category line (#96)', () 
     expect(order.items![0].title).toBe('x'.repeat(150));
   });
 
+  it('caps a title by characters, never cutting an emoji in half', () => {
+    // The emoji is the 150th character but two UTF-16 units: a code-unit cut leaves a lone surrogate in the ledger.
+    const [order] = read(['Order # 111-0000001-0000001', `[${'x'.repeat(149)}😀 and more]`, 'Quantity: 1', '$100', 'Total $1.07']);
+    expect(order.items![0].title).toBe(`${'x'.repeat(149)}😀`);
+  });
+
+  it("drops a trailing '...' or ' | ...' however much space comes before it", () => {
+    const [order] = read([
+      'Order # 111-0000001-0000001', `[Desk Lamp${' '.repeat(40)}|${' '.repeat(3)}…]`, 'Quantity: 1', '$100',
+      'Total $1.07',
+    ]);
+    expect(order.items![0].title).toBe('Desk Lamp');
+    const [visible] = read(['Order # 111-0000001-0000001', `Reading Lamp${' '.repeat(40)}...`, 'Quantity: 1', '$100', 'Total $1.07']);
+    expect(visible.items![0].title).toBe('Reading Lamp');
+    // A "|" with no space before it is part of the title, as before.
+    const [kept] = read(['Order # 111-0000001-0000001', '[Anker|...]', 'Quantity: 1', '$100', 'Total $1.07']);
+    expect(kept.items![0].title).toBe('Anker|');
+  });
+
   it('refuses an email whose copies state different totals', () => {
     expect(classifyAmazonEmail({
       subject: 'Shipped: "x"', plain: SHIPPED.join('\n'), html: 'Order #\n111-0000001-0000001\nTotal\n$56.62',
