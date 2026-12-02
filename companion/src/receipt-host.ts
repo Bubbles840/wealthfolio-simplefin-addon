@@ -17,7 +17,7 @@
 import { buildReceipt, RECEIPT_PROBLEM_TEXT, withFoundDiscounts } from '../../shared/receipt.js';
 import { discountChatRequest, parseDiscounts, parseTranscript, receiptChatRequest } from '../../shared/receipt-prompt.js';
 import {
-  categoryChatRequest, parseCategories, rememberedCategory, type CategoryChoice,
+  categoryChatRequest, parseCategories, rememberedCategory, type CategoryChoice, type ItemFiling,
 } from '../../shared/receipt-categories.js';
 import {
   NO_CATEGORY, RECEIPT_CALLBACK_PREFIX, RECEIPT_LIMITS, RECEIPT_CONFIG_SECRET_KEY, RECEIPT_STATE_SECRET_KEY, RECEIPT_STATUS_SECRET_KEY,
@@ -110,6 +110,9 @@ export function categoryChoices(cats: readonly ReceiptCategory[]): CategoryChoic
   });
 }
 
+/** What `categorizeItems` found: `ids` has one entry per title in `ok` (NO_CATEGORY for an unusable answer), else `[]`. */
+export interface ItemCategoriesAnswer { state: 'off' | 'down' | 'ok'; ids: string[] }
+
 export function createReceiptHost(deps: ReceiptHostDeps) {
   let lock: Promise<unknown> = Promise.resolve();
   let draining: Promise<void> | null = null;
@@ -191,6 +194,18 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
       deps.log(`Receipt reader: asking for categories failed: ${(err as Error).message}`);
     }
     return out;
+  }
+
+  /** Categories for Amazon item titles (#96), through the reader's own check and model call. */
+  async function categorizeItems(store: string, titles: string[], extraFilings: readonly ItemFiling[]): Promise<ItemCategoriesAnswer> {
+    const config = await readConfig();
+    if (!config) return { state: 'off', ids: [] };
+    if (!(await reachable(config))) return { state: 'down', ids: [] };
+    const state = await readState();
+    const ids = await categorize(config, store, titles, { ...state, filings: [...state.filings, ...extraFilings] });
+    // `categorize` swallows a failed call: a host that went away is down, not an unusable answer.
+    if (ids.some((id) => id === NO_CATEGORY) && !(await reachable(config))) return { state: 'down', ids: [] };
+    return { state: 'ok', ids };
   }
 
   /** The name of the account a proposal's gift card rows will go to, when one is remembered. */
@@ -615,5 +630,5 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
     await drain();
   }
 
-  return { onPhoto, drain, handles, onCallback, retryWaiting, check, tick };
+  return { onPhoto, drain, handles, onCallback, retryWaiting, check, tick, categorizeItems };
 }

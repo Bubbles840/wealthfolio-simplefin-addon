@@ -554,3 +554,58 @@ describe('the host check', () => {
     expect(JSON.parse(h.secrets.get(RECEIPT_STATUS_SECRET_KEY)!).error).toMatch(/other:7b isn't installed/);
   });
 });
+
+describe('categorizeItems (Amazon items, #96)', () => {
+  it("is 'off' without the reader's settings, and asks nothing", async () => {
+    const h = harness();
+    h.secrets.delete(RECEIPT_CONFIG_SECRET_KEY);
+    expect(await h.host.categorizeItems('Amazon', ['Purina Cat Food'], [])).toEqual({ state: 'off', ids: [] });
+    expect(h.calls).toEqual([]);
+  });
+
+  it("is 'off' when the reader is switched off", async () => {
+    const h = harness();
+    h.secrets.set(RECEIPT_CONFIG_SECRET_KEY, JSON.stringify({ enabled: false, url: 'http://mac:11434', model: 'm' }));
+    expect((await h.host.categorizeItems('Amazon', ['x'], [])).state).toBe('off');
+  });
+
+  it("is 'down' when the model host can't be reached", async () => {
+    const h = harness();
+    h.set({ online: false });
+    expect(await h.host.categorizeItems('Amazon', ['x'], [])).toEqual({ state: 'down', ids: [] });
+  });
+
+  it('asks the model about the titles at Amazon, with the extra filings as examples', async () => {
+    const h = harness();
+    h.set({ categories: ['home_lamps_lighting', 'groceries'] });
+    const bodies: any[] = [];
+    const host = createReceiptHost({ ...h.deps, fetchImpl: (async (url: string, init?: RequestInit) => {
+      if (init?.body) bodies.push(JSON.parse(String(init.body)));
+      return h.deps.fetchImpl(url, init);
+    }) as unknown as typeof fetch });
+    expect(await host.categorizeItems('Amazon', ['Desk Lamp', 'Bread'], [{ text: 'Reading Lamp', categoryId: 'c-lamps' }]))
+      .toEqual({ state: 'ok', ids: ['c-lamps', 'c-gro'] });
+    const prompt = String(bodies[0].messages[0].content);
+    expect(prompt).toContain('These items were bought at Amazon.');
+    expect(prompt).toContain('1. Desk Lamp');
+    expect(prompt).toContain('- Reading Lamp → Home / Lamps & Lighting');
+  });
+
+  it("is 'down', not unusable, when the host goes away mid-answer", async () => {
+    const h = harness();
+    const host = createReceiptHost({ ...h.deps, fetchImpl: (async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/api/chat')) {
+        h.set({ online: false });
+        throw new Error('timeout');
+      }
+      return h.deps.fetchImpl(url, init);
+    }) as unknown as typeof fetch });
+    expect(await host.categorizeItems('Amazon', ['Desk Lamp'], [])).toEqual({ state: 'down', ids: [] });
+  });
+
+  it("is 'ok' with no category for an item the model answered unusably", async () => {
+    const h = harness();
+    h.set({ categories: ['not_a_key'] });
+    expect(await h.host.categorizeItems('Amazon', ['Desk Lamp'], [])).toEqual({ state: 'ok', ids: [NO_CATEGORY] });
+  });
+});
