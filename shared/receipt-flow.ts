@@ -619,6 +619,11 @@ export function splitLines(rows: readonly CategoryRow[]): SplitLine[] {
   return rows.map((r, n) => ({ taxonomyId: SPENDING_TAXONOMY, categoryId: r.categoryId, amount: decimal(r.cents), note: itemsNote(r.items), sortOrder: n }));
 }
 
+/** Split lines for category amounts in cents (the same encoding as `splitLines`): what an Undo or Redo puts back. */
+export function splitLinesFromCents(lines: ReadonlyArray<{ categoryId: string; cents: number }>): SplitLine[] {
+  return lines.map((l, n) => ({ taxonomyId: SPENDING_TAXONOMY, categoryId: l.categoryId, amount: decimal(l.cents), note: null, sortOrder: n }));
+}
+
 /** One WITHDRAWAL for what a gift card paid, in the account that tracks it: one row per visit, as the store's own
  *  records show it. More than one category splits it (`splitLines`); one category is assigned whole. */
 export function giftCardWrite(

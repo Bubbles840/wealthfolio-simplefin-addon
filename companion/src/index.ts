@@ -175,12 +175,19 @@ import type { GlyphStyle, InlineKeyboard } from '../../shared/telegram.js';
 import type { DismissalLedger } from './dismissals.js';
 import type { SyncHealth } from '../../shared/telegram.js';
 import { addonUnderstandsDividends, SIMPLEFIN_SYNC_VERSION, COMPANION_VERSION_SECRET_KEY, INSTALLED_ADDON_VERSION_SECRET_KEY, isNewerVersion } from '../../shared/version.js';
-import { getNativeWealthfolioSpending, getNativeWealthfolioSpendingBetween, getNativeWealthfolioBudgets, getNativeWealthfolioTopSpending, getNativeUncategorizedSpending, getNativeAccountIds, getNativeRuleCategorizedAmazonRows, getNativeCategorizedSpending, getNativeSpendingCategories, getNativeCategoryCatalog, getNativeSubcategorySpending, getNativeUncategorizedSpendingTotal, countRulePatternMatches, getNativeBudgetSpend, getNativeIncomeByMonthAccount, getNativeUncategorizedByMonthAccount, getNativeMerchantRows, getNativeDrillRows, getNativeFeesInterestByMonth, getNativeSpendDailyTotals, getNativeValuationByMonth, getNativeIncomeCategories, getNativeFeeReversalRows } from './sqlite-native.js';
+import { getNativeActivitySplits, getNativeWealthfolioSpending, getNativeWealthfolioSpendingBetween, getNativeWealthfolioBudgets, getNativeWealthfolioTopSpending, getNativeUncategorizedSpending, getNativeAccountIds, getNativeRuleCategorizedAmazonRows, getNativeCategorizedSpending, getNativeSpendingCategories, getNativeCategoryCatalog, getNativeSubcategorySpending, getNativeUncategorizedSpendingTotal, countRulePatternMatches, getNativeBudgetSpend, getNativeIncomeByMonthAccount, getNativeUncategorizedByMonthAccount, getNativeMerchantRows, getNativeDrillRows, getNativeFeesInterestByMonth, getNativeSpendDailyTotals, getNativeValuationByMonth, getNativeIncomeCategories, getNativeFeeReversalRows } from './sqlite-native.js';
 import { publishUncategorizedStatusForDbPath } from './uncategorized-status.js';
 import { getNativePastFilings } from './sqlite-guess.js';
 import { createCategorizeController, SPENDING_TAXONOMY_ID } from './categorize.js';
 import { createAmazonLabelMenu, type AmazonLabelMenu } from './amazon-labels.js';
 import { fileAmazonCharges } from './amazon-filing.js';
+import { fileAmazonItemCharges, type AmazonItemsCharge } from './amazon-items-filing.js';
+import { amazonItemsNoticeText, createAmazonItemsMenu, type AmazonItemsMenu } from './amazon-items-menu.js';
+import { amazonItemsWriter, readCurrentItemFiling } from './amazon-items-host.js';
+import {
+  AMAZON_ITEM_ATTEMPTS_SECRET_KEY, AMAZON_ITEM_FILINGS_SECRET_KEY, parseAmazonItemAttempts, parseAmazonItemFilings, withAmazonItemFiling,
+} from '../../shared/amazon-item-filings.js';
+import { parseReceiptState, RECEIPT_STATE_SECRET_KEY } from '../../shared/receipt-flow.js';
 import { fileFeeReversals } from './fee-reversal-filing.js';
 import { SIMPLEFIN_PROBLEMS_SECRET_KEY } from '../../shared/connection-problems.js';
 import { problemsForNotices, sendConnectionProblemNotices } from './connection-problem-notices.js';
@@ -196,7 +203,7 @@ import { companionRuleFiledCount, companionUndoIo } from './change-undo-host.js'
 import { runChangeUndo, type UndoOutcome } from '../../shared/change-undo-run.js';
 import type { ChangeLogRead } from '../../shared/change-log.js';
 import { isChangeLogPartial } from '../../shared/change-view.js';
-import type { ChangeDraft } from '../../shared/change-entries.js';
+import type { ChangeDraft, ItemFilingSide } from '../../shared/change-entries.js';
 import { createTransferLearning, type TransferLearning } from './transfer-learning.js';
 import type { CategorizeController, CategorizeDeps } from './categorize.js';
 import { AMAZON_MAIL_STATUS_SECRET_KEY, AMAZON_MAIL_SAMPLES_SECRET_KEY, UNCATEGORIZED_STATUS_SECRET_KEY, POOL_STATUS_SECRET_KEY, VENMO_MAIL_SAMPLES_SECRET_KEY, type AmazonMailStatus, type AmazonMailSamples, type VenmoMailSamples } from '../../shared/status-keys.js';
@@ -904,6 +911,63 @@ async function fileAmazonLabelledCharges(wfClient: WealthfolioClient, run?: stri
   }
 }
 
+/** How an Amazon item charge is filed right now (#96): read live by the filer just before it writes, and by the menu's
+ *  Change, so neither writes over a category the person set since. */
+function liveItemFiling(wfClient: WealthfolioClient, activityId: string): Promise<ItemFilingSide | undefined> {
+  return readCurrentItemFiling({
+    splits: (id) => getNativeActivitySplits(wealthfolioDbPath(), id),
+    assignments: (id) => wfClient.getActivityAssignments(id),
+    categoryNames: () => getNativeSpendingCategories(wealthfolioDbPath()),
+  }, activityId);
+}
+
+/**
+ * Files Amazon charges from the item names in their order emails (#96), right after the label filer: the same 60-day
+ * window and queries, the same run. A charge the label filer just categorised no longer comes back from the
+ * uncategorised query, and a rule-categorised row with split lines is left out by its query.
+ */
+async function fileAmazonItemsCharges(wfClient: WealthfolioClient, run?: string, overrides: SyncOverrides = emptySyncOverrides()): Promise<void> {
+  const dbPath = wealthfolioDbPath();
+  const end = new Date();
+  const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 60);
+  const from = toDateString(start);
+  const to = toDateString(new Date(end.getFullYear(), end.getMonth(), end.getDate() + 1));
+  const mapping = parseSecretJson<Record<string, string>>(
+    await wfClient.getAddonSecret('simplefin-sync', 'account_mapping').catch(() => null),
+    'account_mapping',
+  ) ?? {};
+  const sfinOf = new Map(Object.entries(mapping).map(([sfin, wf]) => [wf, sfin]));
+  // No `.catch`: a missing secret already reads null, so a rejection is a real failure. Reading it as "absent" would
+  // turn the model switch on, ignore the person's corrections, or overwrite the real attempt counts; the filer's
+  // outer catch skips the sweep instead and the next sync retries.
+  const secret = (key: string) => wfClient.getAddonSecret('simplefin-sync', key);
+  const changes: ChangeDraft[] = [];
+  const res = await fileAmazonItemCharges({
+    uncategorized: async () => getNativeUncategorizedSpending(dbPath, from, to),
+    ruleCategorized: async () => getNativeRuleCategorizedAmazonRows(dbPath, from, to),
+    categories: async () => withoutSyncBookkeeping(getNativeSpendingCategories(dbPath)),
+    ledger: () => new RestSyncStore(wfClient).getAmazonLedger(),
+    readConfig: async () => parseSecretJson<any>(await secret(AMAZON_CONFIG_SECRET_KEY), AMAZON_CONFIG_SECRET_KEY),
+    amazonFilings: async () => parseAmazonItemFilings(await secret(AMAZON_ITEM_FILINGS_SECRET_KEY)),
+    receiptFilings: async () => parseReceiptState(await secret(RECEIPT_STATE_SECRET_KEY)).filings,
+    readAttempts: async () => parseAmazonItemAttempts(await secret(AMAZON_ITEM_ATTEMPTS_SECRET_KEY)),
+    writeAttempts: (next) => wfClient.setAddonSecret('simplefin-sync', AMAZON_ITEM_ATTEMPTS_SECRET_KEY, JSON.stringify(next)),
+    // Built only when asked: a sweep with nothing to categorise never touches the model host.
+    categorizeItems: (store, titles, extra) => (sharedReceiptHost ??= buildReceiptHost(wfClient)).categorizeItems(store, titles, extra),
+    wf: amazonItemsWriter(wfClient),
+    currentFiling: (activityId) => liveItemFiling(wfClient, activityId),
+    sfinAccountOf: (wfAccountId) => sfinOf.get(wfAccountId),
+    noAutoFile: (txKey) => hasTxOverride(overrides, txKey, 'noAutoFile'),
+    record: (draft) => changes.push(draft),
+    log,
+  });
+  await recordCompanionChanges(wfClient, changes, run).catch((e) => log(`Change log skipped: ${formatError(e)}`));
+  if (res.filed.length > 0) log(`Filed ${res.filed.length} Amazon charge(s) from their item names.`);
+  if (res.waiting > 0) log(`Amazon items: ${res.waiting} charge(s) waiting for the model host.`);
+  if (res.gaveUp > 0) log(`Amazon items: gave up on ${res.gaveUp} charge(s) after repeated unusable answers; categorise them in Wealthfolio.`);
+  await sendAmazonItemsNotice(wfClient, res.filed, sharedAmazonItemsMenu ?? undefined);
+}
+
 /** Files each fee-reversal refund under its fee's spending category (#79); the last 90 days, never throws. */
 async function fileFeeReversalRefunds(wfClient: WealthfolioClient, run?: string, overrides: SyncOverrides = emptySyncOverrides()): Promise<void> {
   const end = new Date();
@@ -944,6 +1008,25 @@ let sharedAmazonLabelMenu: AmazonLabelMenu | null = null;
  *  the button rides on, and only the instance that minted a token can resolve
  *  it. See `transfer-learning.ts`. */
 let sharedTransferLearning: TransferLearning | null = null;
+
+/** The Amazon items menu: one instance for the same reason as `sharedAmazonLabelMenu` (a tap's token resolves only in
+ *  the instance that minted it). Null without a listener, where the notice goes out without buttons. */
+let sharedAmazonItemsMenu: AmazonItemsMenu | null = null;
+
+/** Tells the person which Amazon charges were filed from item names; never throws. */
+async function sendAmazonItemsNotice(wfClient: WealthfolioClient, filed: readonly AmazonItemsCharge[], menu?: AmazonItemsMenu): Promise<void> {
+  try {
+    const tg = await readTelegramTarget(wfClient);
+    if (!tg) return;
+    const text = menu ? null : amazonItemsNoticeText(filed);
+    const view = menu ? menu.notice(filed) : text ? { text } : null;
+    if (!view) return;
+    const result = await sendTelegramMessage(tg.botToken, tg.chatId, view.text, undefined, view.keyboard);
+    if (!result.ok) log(`Amazon items notice was not delivered: ${result.description}`);
+  } catch (err) {
+    log(`Amazon items notice error: ${formatError(err)}`);
+  }
+}
 
 async function sendAmazonNewLabelNotice(
   wfClient: WealthfolioClient,
@@ -1305,6 +1388,7 @@ async function runCompanionSyncOnce(opts: { force?: boolean; manual?: boolean })
     // the sync. Unreadable is empty: the filers then behave as they always did.
     const overrides = await syncOverridesOrEmpty((k) => wfClient.getAddonSecret('simplefin-sync', k));
     await fileAmazonLabelledCharges(wfClient, changeLog.run, overrides);
+    await fileAmazonItemsCharges(wfClient, changeLog.run, overrides);
     await fileFeeReversalRefunds(wfClient, changeLog.run, overrides);
 
     // Once, on Wealthfolio 3.10+: the card bookkeeping rows written as
@@ -4383,6 +4467,22 @@ export function buildTelegramListenerDeps(wfClient: WealthfolioClient): Telegram
     log,
   });
 
+  /** The Amazon items menu (#96): the notice's Change buttons. Built with the listener so the sync's notice and the
+   *  taps share one instance. */
+  const amazonItems: AmazonItemsMenu = sharedAmazonItemsMenu = createAmazonItemsMenu({
+    categories: async () => withoutSyncBookkeeping(getNativeSpendingCategories(wealthfolioDbPath()))
+      .map((c) => ({ id: c.id, name: c.name, parentId: c.parentId })),
+    wf: amazonItemsWriter(wfClient),
+    currentFiling: (activityId) => liveItemFiling(wfClient, activityId),
+    remember: async (filing) => {
+      const list = parseAmazonItemFilings(await wfClient.getAddonSecret('simplefin-sync', AMAZON_ITEM_FILINGS_SECRET_KEY));
+      await wfClient.setAddonSecret('simplefin-sync', AMAZON_ITEM_FILINGS_SECRET_KEY, JSON.stringify(withAmazonItemFiling(list, filing)));
+    },
+    // Fire and forget: the append never rejects, and the reply must not wait on it.
+    record: (draft) => { void recordCompanionChanges(wfClient, [draft]).catch(() => {}); },
+    log,
+  });
+
   // The morning report's "Show what to fix" button. Stateless — every tap
   // re-judges the findings — so it needs no session and survives restarts.
   const findings: FindingsMenu = createFindingsMenu({
@@ -4568,6 +4668,11 @@ export function buildTelegramListenerDeps(wfClient: WealthfolioClient): Telegram
       // session — which would silently swallow every Amazon tap.
       if (amazonLabels.handles(cb.data)) {
         await amazonLabels.onCallback(cb, ui);
+        return;
+      }
+      // `cz:ai:` (#96) likewise.
+      if (amazonItems.handles(cb.data)) {
+        await amazonItems.onCallback(cb, ui);
         return;
       }
       if (transferLearning.handles(cb.data)) {

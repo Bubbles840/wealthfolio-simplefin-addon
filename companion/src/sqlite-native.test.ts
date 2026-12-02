@@ -1,9 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { neutralAdjustmentFields } from '../../shared/sync-core.js';
 import { getNativeRuleCategorizedAmazonRows, getNativeWealthfolioSpending, getNativeWealthfolioSpendingBetween, getNativeWealthfolioBudgets, getNativeWealthfolioTopSpending,
-  getNativeAccountBalances, nativeDbUris, getNativeUncategorizedSpendingTotal, getNativeUncategorizedSpending, getNativeCategoryCatalog, getNativeSubcategorySpending, getNativeSpendingCategories, getNativeCategorizedSpending, getNativeAccountIds } from './sqlite-native.js';
+  getNativeAccountBalances, nativeDbUris, getNativeUncategorizedSpendingTotal, getNativeUncategorizedSpending, getNativeCategoryCatalog, getNativeSubcategorySpending, getNativeSpendingCategories, getNativeCategorizedSpending, getNativeAccountIds, getNativeActivitySplits } from './sqlite-native.js';
 import { DatabaseSync } from 'node:sqlite';
-import { mkdtempSync, rmSync } from 'fs';
+import { chmodSync, mkdtempSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -626,6 +626,48 @@ describe('sqlite-native', () => {
           activityId: 'rule', notes: 'AMAZON MKTPL · Amazon: Hair Care · TRN-1', wfAccountId: 'acct-cash', accountName: 'Spend',
           amountCents: 1080, date: '2026-09-15', direction: 'out', categoryId: 'c', categoryName: 'Online Shopping',
         }]);
+      } finally {
+        cleanup();
+      }
+    });
+    it('leaves out a split row, whose categories are on its lines (#96)', () => {
+      const { path, cleanup } = makeTestDb();
+      try {
+        const db = new DatabaseSync(path);
+        db.exec(`
+          INSERT INTO taxonomy_categories (id, name, parent_id) VALUES ('c', 'Online Shopping', NULL);
+          INSERT INTO activities (id, amount, activity_date, activity_type, notes) VALUES
+            ('rule', '87.41', '2026-09-15T00:00:00Z', 'WITHDRAWAL', 'AMAZON MKTPL · Amazon: items — Boots + Fish Oil · TRN-1');
+          INSERT INTO activity_taxonomy_assignments (activity_id, category_id, taxonomy_id, source) VALUES ('rule', 'c', 'spending_categories', 'rule');
+          INSERT INTO spending_activity_splits (id, activity_id, taxonomy_id, category_id, amount, sort_order) VALUES ('s1', 'rule', 'spending_categories', 'c', '87.41', 0);
+        `);
+        db.close();
+        expect(getNativeRuleCategorizedAmazonRows(path, '2026-08-01', '2026-10-01')).toEqual([]);
+      } finally {
+        cleanup();
+      }
+    });
+    it("leaves out an account Wealthfolio's Spending page doesn't track: a category there is refused (#96)", () => {
+      const { path, cleanup } = makeTestDb();
+      try {
+        const db = new DatabaseSync(path);
+        db.exec(`
+          INSERT INTO accounts (id, name, account_type) VALUES ('acct-untracked', 'Brokerage cash', 'CASH');
+          INSERT INTO taxonomy_categories (id, name, parent_id) VALUES ('c', 'Online Shopping', NULL);
+          INSERT INTO activities (id, amount, activity_date, activity_type, notes, account_id) VALUES
+            ('tracked', '10.80', '2026-09-15T00:00:00Z', 'WITHDRAWAL', 'AMAZON MKTPL · Amazon: items — Boots · TRN-1', 'acct-cash'),
+            ('untracked', '20.00', '2026-09-15T00:00:00Z', 'WITHDRAWAL', 'AMAZON MKTPL · Amazon: items — Socks · TRN-2', 'acct-untracked');
+          INSERT INTO activity_taxonomy_assignments (activity_id, category_id, taxonomy_id, source) VALUES
+            ('tracked', 'c', 'spending_categories', 'rule'),
+            ('untracked', 'c', 'spending_categories', 'rule');
+        `);
+        db.close();
+        expect(getNativeRuleCategorizedAmazonRows(path, '2026-08-01', '2026-10-01').map((r) => r.activityId)).toEqual(['tracked']);
+        // Spending off: Wealthfolio files nothing, so nothing is offered.
+        const off = new DatabaseSync(path);
+        off.exec(`UPDATE app_settings SET setting_value = 'false' WHERE setting_key = 'spending.enabled'`);
+        off.close();
+        expect(getNativeRuleCategorizedAmazonRows(path, '2026-08-01', '2026-10-01')).toEqual([]);
       } finally {
         cleanup();
       }
@@ -2075,5 +2117,57 @@ describe('getNativeFeeReversalRows (#79)', () => {
 
   it('reads nothing without a database', () => {
     expect(getNativeFeeReversalRows('/nonexistent/wealthfolio.db', '2026-08-20', '2026-11-19')).toEqual([]);
+  });
+});
+
+describe('getNativeActivitySplits (#96)', () => {
+  it("reads one activity's split lines in their order, in cents", () => {
+    const { path, cleanup } = makeTestDb();
+    try {
+      const db = new DatabaseSync(path);
+      db.exec(`INSERT INTO spending_activity_splits (id, activity_id, taxonomy_id, category_id, amount, sort_order) VALUES
+        ('s2', 'act-1', 'spending_categories', 'cat-hea', '31.79', 1),
+        ('s1', 'act-1', 'spending_categories', 'cat-clo', '55.62', 0),
+        ('s3', 'act-2', 'spending_categories', 'cat-clo', '9.99', 0);`);
+      db.close();
+      expect(getNativeActivitySplits(path, 'act-1')).toEqual([
+        { taxonomyId: 'spending_categories', categoryId: 'cat-clo', cents: 5562 },
+        { taxonomyId: 'spending_categories', categoryId: 'cat-hea', cents: 3179 },
+      ]);
+      expect(getNativeActivitySplits(path, "x' OR '1'='1")).toEqual([]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('reads none from a database before split lines, and null without a database', () => {
+    const { path, cleanup } = makeTestDb();
+    try {
+      const db = new DatabaseSync(path);
+      db.exec('DROP TABLE spending_activity_splits;');
+      db.close();
+      expect(getNativeActivitySplits(path, 'act-1')).toEqual([]);
+      expect(getNativeActivitySplits('/nope/wealthfolio.db', 'act-1')).toBeNull();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('reads live or not at all: a snapshot that ignores the write-ahead log is never used (#96)', () => {
+    // A WAL database in a read-only folder has no -shm to attach: the live opens fail, the immutable snapshot would still answer.
+    const dir = mkdtempSync(join(tmpdir(), 'sfin-sqlite-live-'));
+    const path = join(dir, 'wealthfolio.db');
+    try {
+      const db = new DatabaseSync(path);
+      db.exec(`PRAGMA journal_mode = WAL;
+        CREATE TABLE spending_activity_splits (id TEXT, activity_id TEXT, taxonomy_id TEXT, category_id TEXT, amount TEXT, sort_order INTEGER);
+        INSERT INTO spending_activity_splits VALUES ('s1', 'act-1', 'spending_categories', 'cat-clo', '55.62', 0);`);
+      db.close();
+      chmodSync(dir, 0o555);
+      expect(getNativeActivitySplits(path, 'act-1')).toBeNull();
+    } finally {
+      chmodSync(dir, 0o755);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -43,6 +43,9 @@ export interface AmazonMailConfig {
    *  subcategory, the bare name for a top-level one. Older builds stored bare
    *  names only, and those are still read. */
   labelOverrides?: Record<string, string>;
+  /** Absent or true: with the receipt reader set up, its model picks Amazon items' categories (#96). The Amazon
+   *  card's switch; false keeps the model out, remembered choices still file. */
+  itemCategoriesFromModel?: boolean;
 }
 
 /** Labels the user has ever received, and the category each resolved to. */

@@ -17,7 +17,7 @@ import { SIMPLEFIN_SYNC_VERSION } from '../../shared/version.js';
 import { recordCompanionChanges, type SecretClient } from './change-log-host.js';
 import { readPaybackRow } from './payback-host.js';
 import { RestSyncHost } from './rest-host.js';
-import { getNativeRuleFiledActivityIds } from './sqlite-native.js';
+import { getNativeActivitySplits, getNativeRuleFiledActivityIds } from './sqlite-native.js';
 import type { WealthfolioClient } from './wealthfolio.js';
 
 const ADDON_ID = 'simplefin-sync';
@@ -25,6 +25,7 @@ const ADDON_ID = 'simplefin-sync';
 /** What Undo needs of a `WealthfolioClient`. */
 export type UndoClient = SecretClient & Pick<WealthfolioClient,
   'getActivityAssignments' | 'assignActivityCategory' | 'unassignActivityCategory'
+  | 'replaceActivitySplits' | 'clearActivitySplits'
   | 'listCategorizationRules' | 'createCategorizationRule' | 'deleteCategorizationRule'
   | 'getBudgetTargets' | 'setDefaultBudgetTarget' | 'deleteBudgetTarget'
   | 'searchActivities' | 'getAccounts'>;
@@ -49,6 +50,14 @@ export function companionUndoIo(
         .map(({ taxonomyId, categoryId }) => ({ taxonomyId, categoryId })),
       assign: (activityId, taxonomyId, categoryId) => client.assignActivityCategory(activityId, taxonomyId, categoryId),
       unassign: (activityId, taxonomyId) => client.unassignActivityCategory(activityId, taxonomyId),
+      // `amazon-items-filed` (#96): no database means the lines cannot be checked, so the Undo changes nothing.
+      splits: async (activityId) => {
+        const lines = getNativeActivitySplits(dbPath, activityId);
+        if (lines === null) throw new Error("Couldn't read the split lines");
+        return lines;
+      },
+      replaceSplits: (activityId, lines) => client.replaceActivitySplits(activityId, lines),
+      clearSplits: (activityId) => client.clearActivitySplits(activityId),
     },
     rules: {
       list: () => client.listCategorizationRules(),

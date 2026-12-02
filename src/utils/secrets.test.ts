@@ -4,6 +4,7 @@ import type { MappingRule, AccountMapping } from '../../shared/types';
 import type { UiState } from './secrets';
 import { UNCATEGORIZED_STATUS_SECRET_KEY, AMAZON_MAIL_STATUS_SECRET_KEY, AMAZON_MAIL_SAMPLES_SECRET_KEY } from '../../shared/status-keys';
 import { AMAZON_LABELS_SECRET_KEY } from '../../shared/amazon-config';
+import { AMAZON_ITEM_ATTEMPTS_SECRET_KEY, AMAZON_ITEM_FILINGS_SECRET_KEY } from '../../shared/amazon-item-filings';
 import { hideKey, SubscriptionPrefsUnreadableError } from '../../shared/subscription-prefs';
 import { requireWealthfolioSecretKey } from '../../shared/__fixtures__/wealthfolio-secret-key';
 
@@ -134,6 +135,15 @@ describe('SecretsStore', () => {
     await s.setLastSyncAt(now);
     const result = await s.getLastSyncAt();
     expect(result?.toISOString()).toBe(now.toISOString());
+  });
+
+  it('clearAll deletes the Amazon item corrections and attempts too (#96)', async () => {
+    const { ctx, data } = makeCtxWithData();
+    data[AMAZON_ITEM_FILINGS_SECRET_KEY] = '[]';
+    data[AMAZON_ITEM_ATTEMPTS_SECRET_KEY] = '{}';
+    await new SecretsStore(ctx).clearAll();
+    expect(data[AMAZON_ITEM_FILINGS_SECRET_KEY]).toBeUndefined();
+    expect(data[AMAZON_ITEM_ATTEMPTS_SECRET_KEY]).toBeUndefined();
   });
 
   it('clearAll deletes all keys', async () => {

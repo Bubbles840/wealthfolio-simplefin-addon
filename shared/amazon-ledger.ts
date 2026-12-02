@@ -8,7 +8,7 @@
  * ledger. Host-agnostic — persistence is the caller's (an addon secret).
  */
 
-import type { AmazonOrderRecord } from './amazon.js';
+import type { AmazonItem, AmazonOrderRecord } from './amazon.js';
 
 /** A parsed order, plus what has happened to it since. */
 export interface AmazonLedgerRecord extends AmazonOrderRecord {
@@ -152,11 +152,39 @@ export interface AmazonChargeQuery {
   txKey: string;
 }
 
+/** The label part of an items note: the text after ` · Amazon: `. */
+export const AMAZON_ITEMS_LABEL_PREFIX = 'items — ';
+/** What an items note carries between the bank text and the titles. */
+export const AMAZON_ITEMS_NOTE_MARK = ' · Amazon: items — ';
+/** A title is cut to this many characters in a note, at a word boundary. */
+export const AMAZON_NOTE_TITLE_CHARS = 60;
+/** A note lists at most this many titles, then `+ N more`. */
+export const AMAZON_NOTE_TITLES = 3;
+
+export const isAmazonItemsLabel = (label: string): boolean => label.startsWith(AMAZON_ITEMS_LABEL_PREFIX);
+
+/** One item title, made safe for a note and cut short. */
+export function amazonNoteTitle(title: string): string {
+  const clean = title.replace(/[·|\u0000-\u001f\u007f]/g, '-').replace(/\s+/g, ' ').trim();
+  if (clean.length <= AMAZON_NOTE_TITLE_CHARS) return clean;
+  const space = clean.slice(0, AMAZON_NOTE_TITLE_CHARS + 1).lastIndexOf(' ');
+  return (space > 0 ? clean.slice(0, space) : clean.slice(0, AMAZON_NOTE_TITLE_CHARS)).replace(/[\s,;:-]+$/, '');
+}
+
+/** The titles an items note lists: at most three, then `+ N more`. */
+export function amazonItemsNote(items: ReadonlyArray<Pick<AmazonItem, 'title'>>): string {
+  const shown = items.slice(0, AMAZON_NOTE_TITLES).map((i) => amazonNoteTitle(i.title));
+  const more = items.length - shown.length;
+  return [...shown, ...(more > 0 ? [`${more} more`] : [])].join(' + ');
+}
+
 export interface AmazonMatch {
   orderId: string;
   labels: string[];
   /** Amazon withheld part of the category list (`…, and other items`). */
   partial?: boolean;
+  /** The item lines of the order, when its email carried them (#96). */
+  items?: AmazonItem[];
   /** Every ledger key that describes this order, so all of them can be consumed. */
   keys: string[];
 }
@@ -189,7 +217,7 @@ export function matchAmazonCharge(
   if (!isAmazonDescription(query.description)) return null;
   const window = windowDays * DAY_MS;
 
-  const byOrder = new Map<string, { labels: string[]; partial?: boolean; keys: string[] }>();
+  const byOrder = new Map<string, { labels: string[]; partial?: boolean; items?: AmazonItem[]; keys: string[] }>();
   for (const [key, rec] of Object.entries(ledger)) {
     if (rec.totalCents !== query.amountCents) continue;
     if (rec.consumedBy && rec.consumedBy !== query.txKey) continue;
@@ -197,13 +225,19 @@ export function matchAmazonCharge(
     if (!Number.isFinite(emailMs)) continue;
     if (Math.abs(query.postedMs - emailMs) > window) continue;
     const seen = byOrder.get(rec.orderId);
-    if (seen) seen.keys.push(key);
-    else byOrder.set(rec.orderId, { labels: rec.labels, partial: rec.partial, keys: [key] });
+    if (seen) {
+      seen.keys.push(key);
+      // Whichever notice of the order carried the item lines, keep them.
+      seen.items ??= rec.items;
+    } else byOrder.set(rec.orderId, { labels: rec.labels, partial: rec.partial, items: rec.items, keys: [key] });
   }
 
   if (byOrder.size !== 1) return null;
   const [orderId, hit] = [...byOrder.entries()][0];
-  return { orderId, labels: hit.labels, partial: hit.partial, keys: hit.keys };
+  return {
+    orderId, labels: hit.labels, partial: hit.partial, keys: hit.keys,
+    ...(hit.items?.length ? { items: hit.items } : {}),
+  };
 }
 
 /** Record that an order's charge was found, so it is not offered to another. */
@@ -241,13 +275,23 @@ export function consumeAmazonMatch(
  * single-category rule can match, so the charge keeps its readable categories and
  * lands in the needs-a-category sweep for a human to split — which is honest,
  * where an invisible guess on real money is not.
+ *
+ * An order with NO labels but item lines (Amazon's 2026-11 emails name the items
+ * and no longer the categories) is written `Amazon: items — <titles>`. `items —`
+ * follows the colon for the same reason `mixed —` does: no single-label rule can
+ * match it, and the five readers of ` · Amazon: ` keep working. Titles are made
+ * safe first (`amazonNoteTitle`): `|` splits rows in the CLI fallback and ` · `
+ * splits the note, so neither may appear inside a title. Labels win when both exist.
  */
 export function amazonDescription(
   description: string,
   labels: string[],
   partial = false,
+  items: readonly AmazonItem[] = [],
 ): string {
-  if (labels.length === 0) return description;
+  if (labels.length === 0) {
+    return items.length ? `${description}${AMAZON_ITEMS_NOTE_MARK}${amazonItemsNote(items)}` : description;
+  }
   if (labels.length === 1 && !partial) {
     return `${description} · Amazon: ${labels[0]}`;
   }

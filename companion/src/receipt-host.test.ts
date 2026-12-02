@@ -555,6 +555,107 @@ describe('the host check', () => {
   });
 });
 
+describe('categorizeItems (Amazon items, #96)', () => {
+  it("is 'off' without the reader's settings, and asks nothing", async () => {
+    const h = harness();
+    h.secrets.delete(RECEIPT_CONFIG_SECRET_KEY);
+    expect(await h.host.categorizeItems('Amazon', ['Purina Cat Food'], [])).toEqual({ state: 'off', ids: [] });
+    expect(h.calls).toEqual([]);
+  });
+
+  it("is 'off' when the reader is switched off", async () => {
+    const h = harness();
+    h.secrets.set(RECEIPT_CONFIG_SECRET_KEY, JSON.stringify({ enabled: false, url: 'http://mac:11434', model: 'm' }));
+    expect((await h.host.categorizeItems('Amazon', ['x'], [])).state).toBe('off');
+  });
+
+  it("is 'down' when the model host can't be reached", async () => {
+    const h = harness();
+    h.set({ online: false });
+    expect(await h.host.categorizeItems('Amazon', ['x'], [])).toEqual({ state: 'down', ids: [] });
+  });
+
+  it("is 'down' when an OpenAI-compatible host refuses the API key: the key is fixed in Settings and the charge waits", async () => {
+    const h = harness();
+    h.secrets.set(RECEIPT_CONFIG_SECRET_KEY, JSON.stringify({
+      enabled: true, provider: 'openai', url: 'http://mac:8000/v1', model: 'm', apiKey: 'wrong-key',
+    }));
+    const asked: string[] = [];
+    const host = createReceiptHost({ ...h.deps, fetchImpl: (async (url: string) => {
+      asked.push(String(url));
+      return new Response(null, { status: 401 });
+    }) as unknown as typeof fetch });
+    expect(await host.categorizeItems('Amazon', ['Desk Lamp'], [])).toEqual({ state: 'down', ids: [] });
+    expect(asked).toEqual(['http://mac:8000/v1/models']);
+  });
+
+  it('asks the model about the titles at Amazon, with the extra filings as examples', async () => {
+    const h = harness();
+    h.set({ categories: ['home_lamps_lighting', 'groceries'] });
+    const bodies: any[] = [];
+    const host = createReceiptHost({ ...h.deps, fetchImpl: (async (url: string, init?: RequestInit) => {
+      if (init?.body) bodies.push(JSON.parse(String(init.body)));
+      return h.deps.fetchImpl(url, init);
+    }) as unknown as typeof fetch });
+    expect(await host.categorizeItems('Amazon', ['Desk Lamp', 'Bread'], [{ text: 'Reading Lamp', categoryId: 'c-lamps' }]))
+      .toEqual({ state: 'ok', ids: ['c-lamps', 'c-gro'] });
+    const prompt = String(bodies[0].messages[0].content);
+    expect(prompt).toContain('These items were bought at Amazon.');
+    expect(prompt).toContain('1. Desk Lamp');
+    expect(prompt).toContain('- Reading Lamp → Home / Lamps & Lighting');
+  });
+
+  it("is 'down', not unusable, when the host goes away mid-answer", async () => {
+    const h = harness();
+    const host = createReceiptHost({ ...h.deps, fetchImpl: (async (url: string, init?: RequestInit) => {
+      if (String(url).endsWith('/api/chat')) {
+        h.set({ online: false });
+        throw new Error('timeout');
+      }
+      return h.deps.fetchImpl(url, init);
+    }) as unknown as typeof fetch });
+    expect(await host.categorizeItems('Amazon', ['Desk Lamp'], [])).toEqual({ state: 'down', ids: [] });
+  });
+
+  it("is 'ok' with no category for an item the model answered unusably", async () => {
+    const h = harness();
+    h.set({ categories: ['not_a_key'] });
+    expect(await h.host.categorizeItems('Amazon', ['Desk Lamp'], [])).toEqual({ state: 'ok', ids: [NO_CATEGORY] });
+  });
+
+  // The model list answers, but the call itself fails: an unpulled model (404), a server error, a hung host. None of
+  // those is an answer, so none may count an attempt against the charge (spec §3: "off or down: left and retried").
+  it.each([
+    ['a server error (500)', () => new Response('boom', { status: 500 })],
+    ['a model that is not pulled (404)', () => new Response('model "m" not found', { status: 404 })],
+    ['a call that times out', () => { throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' }); }],
+  ])("is 'down', not unusable, on %s while the model list answers", async (_name, chat) => {
+    const h = harness();
+    const asked: string[] = [];
+    const host = createReceiptHost({ ...h.deps, fetchImpl: (async (url: string, init?: RequestInit) => {
+      asked.push(String(url));
+      if (String(url).endsWith('/api/chat')) return chat();
+      return h.deps.fetchImpl(url, init);
+    }) as unknown as typeof fetch });
+    expect(await host.categorizeItems('Amazon', ['Desk Lamp'], [])).toEqual({ state: 'down', ids: [] });
+    expect(asked.filter((u) => u.endsWith('/api/chat'))).toHaveLength(1);
+  });
+
+  it('keeps the remembered categories on a photo when the model call fails', async () => {
+    // The receipt reader's own path still swallows a failed call: what it remembers is proposed, the rest left to pick.
+    const h = harness();
+    const fetchImpl = h.deps.fetchImpl;
+    h.deps.fetchImpl = (async (url: string, init?: RequestInit) => {
+      const body = init?.body ? JSON.parse(String(init.body)) : null;
+      if (body?.format?.properties?.categories) return new Response('boom', { status: 500 });
+      return fetchImpl(url, init);
+    }) as unknown as typeof fetch;
+    h.secrets.set(RECEIPT_STATE_SECRET_KEY, JSON.stringify({ filings: [{ text: 'BREAD', categoryId: 'c-gro' }] }));
+    await proposed(h);
+    expect(state(h).proposals[0].items.map((i) => i.categoryId)).toEqual(['c-gro', NO_CATEGORY]);
+  });
+});
+
 describe('an OpenAI-compatible host', () => {
   interface Call { url: string; init?: RequestInit }
 

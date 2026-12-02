@@ -13,6 +13,7 @@ import type { AddonContext } from '@wealthfolio/addon-sdk';
 import { AMAZON_LEDGER_SECRET_KEY } from '../../shared/amazon-ledger';
 import { VENMO_LEDGER_SECRET_KEY, type VenmoLedger } from '../../shared/venmo-ledger';
 import { AMAZON_CONFIG_SECRET_KEY, AMAZON_LABELS_SECRET_KEY } from '../../shared/amazon-config';
+import { AMAZON_ITEM_ATTEMPTS_SECRET_KEY, AMAZON_ITEM_FILINGS_SECRET_KEY } from '../../shared/amazon-item-filings';
 import { UNCATEGORIZED_STATUS_SECRET_KEY, AMAZON_MAIL_STATUS_SECRET_KEY, AMAZON_MAIL_SAMPLES_SECRET_KEY, POOL_STATUS_SECRET_KEY, VENMO_MAIL_SAMPLES_SECRET_KEY, type AmazonMailStatus, type AmazonMailSamples } from '../../shared/status-keys';
 import { SEMESTER_POOL_SECRET_KEY, parsePoolConfig } from '../../shared/pool';
 import type { SemesterPoolConfig, PoolStatus } from '../../shared/pool';
@@ -220,6 +221,11 @@ const KEYS = {
   amazonConfig: AMAZON_CONFIG_SECRET_KEY,
   amazonLabels: AMAZON_LABELS_SECRET_KEY,
   amazonLedger: AMAZON_LEDGER_SECRET_KEY,
+  // The Amazon item filer's corrections and attempt counts (#96): companion-
+  // written (Telegram Change/Undo and the filer), Amazon's, and the same
+  // easy-to-forget shape — read through their own constants, not a setter.
+  amazonItemFilings: AMAZON_ITEM_FILINGS_SECRET_KEY,
+  amazonItemAttempts: AMAZON_ITEM_ATTEMPTS_SECRET_KEY,
   // The Venmo payments (3): companion-written, read by an add-on sync; the
   // same mailbox as Amazon's, so Reset clears it with the rest.
   venmoLedger: VENMO_LEDGER_SECRET_KEY,

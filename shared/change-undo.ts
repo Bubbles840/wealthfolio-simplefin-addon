@@ -39,7 +39,7 @@ export const SYNC_DECISION_KINDS: ReadonlySet<string> = new Set([
 /** Kinds only the companion can reverse: the add-on SDK has no category, rule
  *  or budget API — and a payback's Undo takes a category off (1.62, W7). */
 export const COMPANION_ONLY_KINDS: ReadonlySet<string> = new Set([
-  'category-filed', 'opening-balance-filed', 'category-rule-created', 'budget-set', 'payback-filed',
+  'category-filed', 'opening-balance-filed', 'category-rule-created', 'budget-set', 'payback-filed', 'amazon-items-filed',
 ]);
 export const UNDO_KINDS: ReadonlySet<string> = new Set([
   ...SYNC_DECISION_KINDS, ...COMPANION_ONLY_KINDS, 'mapping-rule-created', 'starting-balance', 'starting-balance-moved',
@@ -245,6 +245,8 @@ export interface UndoState {
   /** `payback-filed` with no category, on a row that is still a deposit: whether
    *  `asReimbursement` is set on at least one of the entry's keys. */
   paybackFlagged?: boolean;
+  /** `amazon-items-filed`: the row's split lines now (every taxonomy). */
+  splits?: Array<{ taxonomyId: string; categoryId: string; cents: number }>;
 }
 
 export type UndoStep =
@@ -262,6 +264,11 @@ export type UndoStep =
   | { do: 'update'; write: ActivityWrite }
   | { do: 'assign'; activityId: string; taxonomyId: string; categoryId: string }
   | { do: 'unassign'; activityId: string; taxonomyId: string }
+  | { do: 'clear-splits'; activityId: string }
+  | { do: 'replace-splits'; activityId: string; lines: Array<{ categoryId: string; cents: number }> }
+  /** The correction a Telegram Change taught the filer (shared/amazon-item-filings.ts). */
+  | { do: 'forget-item-filing'; filing: { text: string; categoryId: string } }
+  | { do: 'remember-item-filing'; filing: { text: string; categoryId: string } }
   | { do: 'delete-rule'; ruleId: string }
   | { do: 'create-rule'; rule: { name: string; pattern: string; categoryId: string; accountId?: string; activityType?: string } }
   | { do: 'mapping-remove'; rule: MappingRule }
@@ -333,6 +340,38 @@ function mappingRuleOf(entry: ChangeEntry): MappingRule | null {
     ...(str(r.accountId) ? { accountId: str(r.accountId)! } : {}),
     ...(str(r.since) ? { since: str(r.since)! } : {}),
   };
+}
+
+/** A logged Amazon item filing side (#96) back as a shape: one category, lines, or none (null);
+ *  undefined when it is none of those. */
+type ItemSide = null | { categoryId: string; categoryName: string | null } | { lines: Array<{ categoryId: string; categoryName: string | null; cents: number }> };
+function itemSideOf(v: Record<string, unknown>): ItemSide | undefined {
+  if (Array.isArray(v.lines)) {
+    const lines = (v.lines as unknown[]).map(rec).map((l) => ({ categoryId: str(l.categoryId), categoryName: str(l.categoryName), cents: num(l.cents) }));
+    return lines.length > 0 && lines.every((l) => l.categoryId && l.cents !== null && l.cents > 0)
+      ? { lines: lines as Array<{ categoryId: string; categoryName: string | null; cents: number }> }
+      : undefined;
+  }
+  const id = str(v.categoryId);
+  if (id) return { categoryId: id, categoryName: str(v.categoryName) };
+  return v.categoryId === null ? null : undefined;
+}
+
+/** Whether the row now holds exactly `side`: its spending category, and its split lines (all spending) as a multiset. */
+function holdsItemSide(side: ItemSide, single: string | null, lines: NonNullable<UndoState['splits']>): boolean {
+  if (side === null) return single === null && lines.length === 0;
+  if ('lines' in side) {
+    const key = (l: { categoryId: string; cents: number }) => `${l.categoryId}:${l.cents}`;
+    return single === null && lines.every((l) => l.taxonomyId === SPENDING_TAXONOMY)
+      && lines.map(key).sort().join('|') === side.lines.map(key).sort().join('|');
+  }
+  return single === side.categoryId && lines.length === 0;
+}
+
+function itemSideWords(side: ItemSide): string {
+  if (side === null) return 'no category';
+  if ('lines' in side) return `split: ${side.lines.map((l) => `${l.categoryName ?? 'a category'} ${changeMoney(l.cents)}`).join(', ')}`;
+  return `filed under ${side.categoryName ?? 'its category'}`;
 }
 
 /**
@@ -843,6 +882,37 @@ export function planChangeUndo(
           ...(categoryId ? [{ do: 'assign', activityId: row.id, taxonomyId: SPENDING_TAXONOMY, categoryId } as const] : []),
         ],
       });
+    }
+
+    case 'amazon-items-filed': {
+      if (!key) return refuse(UNDO_NO_KEY);
+      const activityId = entry.subject.activityIds?.[0];
+      if (!activityId) return refuse(UNDO_NOT_POSSIBLE);
+      const from = itemSideOf(op === 'undo' ? after : before);
+      const to = itemSideOf(op === 'undo' ? before : after);
+      if (from === undefined || to === undefined) return refuse(UNDO_NOT_POSSIBLE);
+      const single = (state.assignments ?? []).find((a) => a.taxonomyId === SPENDING_TAXONOMY)?.categoryId ?? null;
+      const lines = state.splits ?? [];
+      if (!holdsItemSide(from, single, lines)) return refuse(undoChangedSince(op));
+      // noAutoFile whatever the actor: even a Change of yours must not be filed again by the next sweep.
+      const steps: UndoStep[] = [op === 'undo'
+        ? { do: 'set-tx', txKey: key, flag: 'noAutoFile', label: labelOf(entry) }
+        : { do: 'clear-tx', txKey: key, flag: 'noAutoFile' }];
+      if (lines.length > 0) steps.push({ do: 'clear-splits', activityId });
+      if (to && 'lines' in to) {
+        // The server clears a single category when it takes split lines.
+        steps.push({ do: 'replace-splits', activityId, lines: to.lines.map((l) => ({ categoryId: l.categoryId, cents: l.cents })) });
+      } else if (to) {
+        if (single !== null) steps.push({ do: 'unassign', activityId, taxonomyId: SPENDING_TAXONOMY });
+        steps.push({ do: 'assign', activityId, taxonomyId: SPENDING_TAXONOMY, categoryId: to.categoryId });
+      } else if (single !== null) {
+        steps.push({ do: 'unassign', activityId, taxonomyId: SPENDING_TAXONOMY });
+      }
+      const correction = rec(after.correction);
+      const text = str(correction.text);
+      const categoryId = str(correction.categoryId);
+      if (text && categoryId) steps.push({ do: op === 'undo' ? 'forget-item-filing' : 'remember-item-filing', filing: { text, categoryId } });
+      return plan({ op, steps, needsSync: false, rowAfter: activityId, done: `${op === 'undo' ? 'Undone' : 'Redone'} — ${itemSideWords(to)}.` });
     }
 
     default:

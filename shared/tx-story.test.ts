@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  amazonLabelChange, bankUpdateChange, bookkeepingChange, categoryFiledChange, importChange, openingBalanceFiledChange, stampChange,
-  transferLinkChange, transferTypeChange, type ChangeDraft,
+  amazonItemsFiledChange, amazonLabelChange, bankUpdateChange, bookkeepingChange, categoryFiledChange, importChange, openingBalanceFiledChange,
+  stampChange, transferLinkChange, transferTypeChange, type ChangeDraft,
 } from './change-entries';
 import type { ChangeLogItem } from './change-log';
 import { OPENING_BALANCES_CATEGORY } from './sync-core';
@@ -366,6 +366,28 @@ describe('resolveFiler', () => {
     expect(resolveFiler({ ...input, categoryName: OPENING_BALANCES_CATEGORY, history: null })).toEqual({ kind: 'opening' });
     expect(resolveFiler({ ...input, categoryId: 'cat-gro', categoryName: 'Groceries', history: [] })).toBeNull();
     expect(resolveFiler({ ...input, history: [] })).toBeNull();
+  });
+
+  it('an Amazon items filing: a Telegram Change reads as yours, the automatic one as from an Amazon email (#96)', () => {
+    const itemsNote = "Lands' End Waterproof Insulated Womens Snow Boots, Winter";
+    const items = (actor: 'you' | 'auto', day: number, categoryId: string, categoryName: string, before: { categoryId: string; categoryName: string } | null) =>
+      item(amazonItemsFiledChange({
+        actor, account: CHECKING, txKey: 'k1', activityId: 'act-1', description: 'AMAZON MKTPL*BB1', amountCents: -5562,
+        itemsNote, before, after: { categoryId, categoryName },
+      }), day);
+    const note = rowFor(`AMAZON MKTPL*BB1 · Amazon: items — ${itemsNote} · TRN-1`);
+    const auto = items('auto', 3, 'cat-clo', 'Clothing', null);
+    const changed = items('you', 5, 'cat-hea', 'Health', { categoryId: 'cat-clo', categoryName: 'Clothing' });
+    const input = { source: 'manual', activityId: 'act-1', row: note, rules: null };
+    expect(resolveFiler({ ...input, categoryId: 'cat-hea', history: [auto, changed] })).toEqual({ kind: 'you', at: at(5).toISOString() });
+    expect(resolveFiler({ ...input, categoryId: 'cat-clo', history: [auto] })).toEqual({ kind: 'amazon', label: `items — ${itemsNote}` });
+    // The Change undone: the automatic filing stands again.
+    const undone = { ...changed, undone: { by: 'u1', at: at(6).toISOString() } };
+    expect(resolveFiler({ ...input, categoryId: 'cat-clo', history: [auto, undone] })).toEqual({ kind: 'amazon', label: `items — ${itemsNote}` });
+    // The report cube's "you" takes its day from the Change.
+    expect(withFilingDay({ kind: 'you' }, [auto, changed])).toEqual({ kind: 'you', at: at(5).toISOString() });
+    expect(story({ category: { name: 'Health', filer: { kind: 'you', at: at(5).toISOString() } } }).answer)
+      .toContain('Filed under Health by you, in Telegram, Oct 5.');
   });
 
   it('a cube "you" takes its day from the log', () => {

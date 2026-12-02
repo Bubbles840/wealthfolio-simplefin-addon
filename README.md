@@ -642,15 +642,19 @@ Docker only marks the container unhealthy. It doesn't restart it.
 ### Amazon auto-categorization
 
 A bank charge reads `AMAZON.COM*MB3T81` and says nothing about what you bought.
-Amazon's order emails name the category, so forwarding those to a mailbox the
-companion can read lets it label each Amazon charge automatically:
+Amazon's emails list what you bought, so forwarding those to a mailbox the
+companion can read lets it write the item names into each Amazon charge's note
+(since about 2026-11-17 they no longer name a category):
 
 ```
-Email:  Order 113-0728509 · 1 Lawn & Garden item · $21.18
-Bank:   AMAZON.COM*MB3T81 · $21.18
-   →    comment becomes "AMAZON.COM*MB3T81 · Amazon: Lawn & Garden · TRN-…"
-   →    Wealthfolio's own rule files it under Housing
+Email:  Shipped · Order 111-0000001-0000001 · Lands' End Waterproof Insulated Womens Snow Boots… · Total $55.62
+Bank:   AMAZON MKTPL*BB1 · $55.62
+   →    comment becomes "AMAZON MKTPL*BB1 · Amazon: items — Lands' End Waterproof Insulated Womens Snow Boots, Winter · TRN-…"
+   →    with the receipt reader set up: filed under Clothing, and Telegram says so with a Change button
 ```
+
+Older emails that name a category still work as before
+(`"AMAZON.COM*MB3T81 · Amazon: Lawn & Garden · TRN-…"`, filed by its label).
 
 Set up in the **Amazon categorization** card on the Sync page (three fields).
 No extra container: the mailbox is read at the start of each sync, which is the
@@ -768,11 +772,20 @@ too (`Parent / Child`), with a companion on 1.74.0 or later.
 `companion/scripts/amazon-rules.mjs` inserts
 the matching Wealthfolio rules (dry-run by default).
 
-**Itemization is not possible.** Amazon removed item names, quantities and unit
-prices from these emails on 2026-07-08; only a category label, a total and an item
-count remain. Splitting a charge into per-item rows needs per-item prices, so that
-is dead at the source — which is also why category tagging is safe: with nothing
-to split, reconciliation is never involved.
+**Item names and categories (1.80.0).** Since about 2026-11-17 Amazon's emails
+name no category; they list each item's title, quantity and unit price instead.
+A matched charge's note lists up to 3 titles (60 characters each), then `+ N more`.
+With the receipt reader set up and the Amazon card's **Pick categories with the
+receipt reader's model** switch on, its model picks each item's category (your
+Telegram corrections and confirmed receipts first). One category files the charge;
+several split it by item price when the prices come to 75–100% of the charge, and
+otherwise the whole charge goes to the most expensive item's category. Telegram
+lists what the model filed, with a Change button; a correction is remembered for
+that item (a charge filed under its biggest item can't be moved by changing a
+smaller one, so that change is only remembered). Every filing is in the change
+log and is undone from Telegram's `/changes`, after which the charge is left
+alone. Without the reader (or with the switch off) the charges keep their item
+names, and categories come from you or your Wealthfolio rules.
 
 ### Receipts read on your own computer
 

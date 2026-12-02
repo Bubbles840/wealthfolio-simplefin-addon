@@ -1,0 +1,24 @@
+{
+  "note": "Synthetic HTML-as-text copy of issue #96's Shipped notice, built as htmlToText now reads Amazon's HTML: [alt] lines, the price in three nodes, the visible title cut short.",
+  "subject": "Shipped: \"Lands' End Waterproof...\"",
+  "plain": [],
+  "html": [
+    "[Amazon]", "Your Orders", "Your Account", "Buy Again",
+    "Jordan, your Black Friday Deals package is on the way!",
+    "[Completed]", "Ordered", "[Completed]", "Shipped", "[Pending]", "Out for delivery", "[Pending]", "Delivered",
+    "Arriving tomorrow", "Jordan - SPRINGFIELD, IL",
+    "Order #", "111-0000001-0000001", "Track package",
+    "[Lands' End Waterproof Insulated Womens Snow Boots, Winter Boots for Women, Black Zip Up, 6.5 Medium]",
+    "Lands' End Waterproof Insulated W...",
+    "Quantity: 1", "$", "50", "98",
+    "Total", "$55.62",
+    "View related transactions in", "Your Transactions", "."
+  ],
+  "expect": {
+    "status": "orders",
+    "orders": [{
+      "orderId": "111-0000001-0000001", "kind": "shipped", "totalCents": 5562, "itemCount": 1, "labels": [],
+      "items": [{ "title": "Lands' End Waterproof Insulated Womens Snow Boots, Winter Boots for Women, Black Zip Up, 6.5 Medium", "quantity": 1, "unitCents": 5098 }]
+    }]
+  }
+}

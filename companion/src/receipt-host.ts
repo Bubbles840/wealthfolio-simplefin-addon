@@ -17,7 +17,7 @@
 import { buildReceipt, RECEIPT_PROBLEM_TEXT, withFoundDiscounts } from '../../shared/receipt.js';
 import { discountChatRequest, parseDiscounts, parseTranscript, receiptChatRequest } from '../../shared/receipt-prompt.js';
 import {
-  categoryChatRequest, parseCategories, rememberedCategory, type CategoryChoice,
+  categoryChatRequest, parseCategories, rememberedCategory, type CategoryChoice, type ItemFiling,
 } from '../../shared/receipt-categories.js';
 import {
   NO_CATEGORY, RECEIPT_CALLBACK_PREFIX, RECEIPT_LIMITS, RECEIPT_CONFIG_SECRET_KEY, RECEIPT_STATE_SECRET_KEY, RECEIPT_STATUS_SECRET_KEY,
@@ -113,6 +113,10 @@ export function categoryChoices(cats: readonly ReceiptCategory[]): CategoryChoic
     return { id: c.id, key, path };
   });
 }
+
+/** What `categorizeItems` found: `ids` has one entry per title in `ok` (NO_CATEGORY for an unusable answer), else `[]`.
+ *  `down` covers a host that can't be reached or refused the key, and a model call that failed (HTTP error, timeout). */
+export interface ItemCategoriesAnswer { state: 'off' | 'down' | 'ok'; ids: string[] }
 
 export function createReceiptHost(deps: ReceiptHostDeps) {
   let lock: Promise<unknown> = Promise.resolve();
@@ -232,8 +236,14 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
   }
   const hostState = async (config: ReceiptReaderConfig) => (await lookAtHost(config)).state;
 
-  /** The categories for these items: remembered ones first, the model for the rest. */
-  async function categorize(config: ReceiptReaderConfig, store: string, items: string[], state: ReceiptState): Promise<string[]> {
+  /**
+   * The categories for these items: remembered ones first, the model for the rest (NO_CATEGORY where its answer is
+   * unusable). `failed`: the model call itself failed — unreachable, an HTTP error such as an unpulled model's 404, a
+   * timeout — so the asked items are NO_CATEGORY for want of an answer, not because of one.
+   */
+  async function categoryAnswer(
+    config: ReceiptReaderConfig, store: string, items: string[], state: ReceiptState,
+  ): Promise<{ ids: string[]; failed: boolean }> {
     const cats = deps.categories();
     const known = new Set(cats.map((c) => c.id));
     const out = items.map((text) => {
@@ -241,21 +251,43 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
       return id && known.has(id) ? id : NO_CATEGORY;
     });
     const ask = out.flatMap((id, n) => (id === NO_CATEGORY ? [n] : []));
-    if (ask.length === 0 || cats.length === 0) return out;
+    if (ask.length === 0 || cats.length === 0) return { ids: out, failed: false };
     const choices = categoryChoices(cats);
+    let content: string;
     try {
-      const content = await askModel(
+      content = await askModel(
         config,
         categoryChatRequest(config.model, store, ask.map((n) => items[n]), choices, state.filings),
         MODEL_TIMEOUT_MS,
       );
-      const ids = parseCategories(content, choices, ask.length);
-      if (ids) ask.forEach((n, k) => { out[n] = ids[k]; });
-      else deps.log('Receipt reader: the model gave no usable categories; the items are left for the person to pick.');
     } catch (err) {
       deps.log(`Receipt reader: asking for categories failed: ${(err as Error).message}`);
+      return { ids: out, failed: true };
     }
-    return out;
+    const ids = parseCategories(content, choices, ask.length);
+    if (ids) ask.forEach((n, k) => { out[n] = ids[k]; });
+    else deps.log('Receipt reader: the model gave no usable categories; the items are left for the person to pick.');
+    return { ids: out, failed: false };
+  }
+
+  /** A photo's categories: a failed call leaves the asked items for the person to pick, as an unusable answer does. */
+  async function categorize(config: ReceiptReaderConfig, store: string, items: string[], state: ReceiptState): Promise<string[]> {
+    return (await categoryAnswer(config, store, items, state)).ids;
+  }
+
+  /** Categories for Amazon item titles (#96), through the reader's own check and model call. */
+  async function categorizeItems(store: string, titles: string[], extraFilings: readonly ItemFiling[]): Promise<ItemCategoriesAnswer> {
+    const config = await readConfig();
+    if (!config) return { state: 'off', ids: [] };
+    // A refused API key counts as down: the key is fixed in Settings and the charge waits.
+    if ((await hostState(config)) !== 'ok') return { state: 'down', ids: [] };
+    const state = await readState();
+    const { ids, failed } = await categoryAnswer(config, store, titles, { ...state, filings: [...state.filings, ...extraFilings] });
+    // A failed call is no answer: down, so the charge waits and no attempt is counted against it. Only an answer the
+    // model gave and nothing could use (an unknown key, the wrong count) is 'ok' with NO_CATEGORY, and counted. The
+    // model list answering says nothing here — an unpulled model 404s on the chat call alone.
+    if (failed) return { state: 'down', ids: [] };
+    return { state: 'ok', ids };
   }
 
   /** The name of the account a proposal's gift card rows will go to, when one is remembered. */
@@ -688,5 +720,5 @@ export function createReceiptHost(deps: ReceiptHostDeps) {
     await drain();
   }
 
-  return { onPhoto, drain, handles, onCallback, retryWaiting, check, tick };
+  return { onPhoto, drain, handles, onCallback, retryWaiting, check, tick, categorizeItems };
 }

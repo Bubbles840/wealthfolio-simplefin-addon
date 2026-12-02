@@ -23,6 +23,8 @@
  * override back as it was ("nothing was changed"); a category step that failed
  * after the re-type is recorded, and named.
  */
+import { AMAZON_ITEM_FILINGS_SECRET_KEY, parseAmazonItemFilings, withAmazonItemFiling, withoutAmazonItemFiling } from './amazon-item-filings.js';
+import { splitLinesFromCents, type SplitLine } from './receipt-flow.js';
 import { reversalChange, type ChangeDraft, type ChangeEntry } from './change-entries.js';
 import { BUDGET_TAXONOMY, DEFAULT_PERIOD_KEY, type BudgetTarget } from './budget-suggest.js';
 import type { ChangeLogItem } from './change-log.js';
@@ -71,6 +73,10 @@ export interface UndoIo {
     assignments(activityId: string): Promise<Array<{ taxonomyId: string; categoryId: string }>>;
     assign(activityId: string, taxonomyId: string, categoryId: string): Promise<void>;
     unassign(activityId: string, taxonomyId: string): Promise<void>;
+    /** The companion only (`amazon-items-filed`, #96): the row's split lines, in cents, and the two split writes. */
+    splits?(activityId: string): Promise<Array<{ taxonomyId: string; categoryId: string; cents: number }>>;
+    replaceSplits?(activityId: string, lines: SplitLine[]): Promise<void>;
+    clearSplits?(activityId: string): Promise<void>;
   };
   /** The companion only: Wealthfolio's categorization rules. */
   rules?: {
@@ -130,6 +136,8 @@ const STEP_WORDS: Record<string, string> = {
   import: 'wrote the row back', update: 'updated the row', assign: 'filed the category', unassign: 'took the category off',
   'delete-rule': 'deleted the rule', 'create-rule': 'created the rule', 'mapping-remove': 'removed the transaction rule',
   'mapping-add': 'added the transaction rule', 'delete-budget': 'deleted the budget', 'set-budget': 'set the budget',
+  'clear-splits': 'cleared the split', 'replace-splits': 'split the charge',
+  'forget-item-filing': 'forgot the correction', 'remember-item-filing': 'remembered the correction',
 };
 
 /** Entries whose undo/redo is running right now in this process (a double tap). */
@@ -299,6 +307,14 @@ async function gather(io: UndoIo, entry: ChangeEntry, op: UndoOp, latest: Change
       // Only a Redo acts on a row: the one the last Undo put back.
       if (op === 'redo') state.row = await findRow(io, entry, latest, key);
       return state;
+    case 'amazon-items-filed': {
+      // Without a way to read AND write split lines the row cannot be checked or put back, so nothing is written (#96).
+      const id = entry.subject.activityIds?.[0];
+      if (!io.categories?.splits || !io.categories.replaceSplits || !io.categories.clearSplits || !id) throw new Refusal(UNDO_NOT_POSSIBLE);
+      state.assignments = await io.categories.assignments(id);
+      state.splits = await io.categories.splits(id);
+      return state;
+    }
     case 'payback-filed': {
       // Re-read by exact id, with its stored instant: the re-type writes it back unchanged.
       const id = currentRowId(entry, latest);
@@ -422,6 +438,20 @@ async function performStep(io: UndoIo, s: UndoStep, prior: string | null): Promi
       case 'unassign':
         await io.categories!.unassign(s.activityId, s.taxonomyId);
         break;
+      case 'clear-splits':
+        await io.categories!.clearSplits!(s.activityId);
+        break;
+      case 'replace-splits':
+        await io.categories!.replaceSplits!(s.activityId, splitLinesFromCents(s.lines));
+        break;
+      case 'forget-item-filing':
+      case 'remember-item-filing': {
+        const list = parseAmazonItemFilings(await io.secrets.get(AMAZON_ITEM_FILINGS_SECRET_KEY));
+        await io.secrets.set(AMAZON_ITEM_FILINGS_SECRET_KEY, JSON.stringify(
+          s.do === 'forget-item-filing' ? withoutAmazonItemFiling(list, s.filing) : withAmazonItemFiling(list, s.filing),
+        ));
+        break;
+      }
       case 'delete-rule':
         await io.rules!.remove(s.ruleId);
         break;

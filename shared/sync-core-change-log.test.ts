@@ -301,6 +301,40 @@ describe('runSyncCore — change log', () => {
       ['bookkeeping', "Marked 1 bookkeeping row as outside transfers for Wealthfolio's Health page", ['plug-1'], false],
     ]);
   });
+
+  const itemsLedger = {
+    '111-0000001-0000001|shipped|2118': {
+      orderId: '111-0000001-0000001', kind: 'shipped' as const, totalCents: 2118, itemCount: 1, labels: [],
+      items: [{ title: 'Boots', quantity: 1, unitCents: 1980 }], emailDate: '2026-08-04',
+    },
+  };
+
+  it('writes the item titles into a new charge\'s note (#96)', async () => {
+    const { host, store, activities } = createFakeHost({
+      ...checking([{ id: 'tx-amz', posted: epoch('2026-08-06T00:00:00Z'), amount: '-21.18', description: 'AMAZON.COM*MB3T81' }]),
+      amazonLedger: itemsLedger,
+    });
+    await runSyncCore(host, store, { changeLog: capture() });
+    // `toContain`: a first sync also writes the account's starting balance.
+    expect(activities.get('wf-a')!.map((r) => r.comment)).toContain('AMAZON.COM*MB3T81 · Amazon: items — Boots · tx-amz');
+  });
+
+  it('records a late items note, worded as items (#96)', async () => {
+    const { host, store } = createFakeHost({
+      ...checking([{ id: 'tx-amz', posted: epoch('2026-08-06T00:00:00Z'), amount: '-21.18', description: 'AMAZON.COM*MB3T81' }]),
+      existing: new Map([['wf-a', [{
+        id: 'act-amz', accountId: 'wf-a', activityType: 'WITHDRAWAL', date: '2026-08-06', amount: 21.18,
+        comment: 'AMAZON.COM*MB3T81 · tx-amz', sourceGroupId: null,
+      }]]]),
+      amazonLedger: itemsLedger,
+    });
+    const log = capture();
+    await runSyncCore(host, store, { changeLog: log });
+    expect(log.batches[0]).toEqual([expect.objectContaining({
+      kind: 'amazon-label', summary: 'Added the Amazon items "Boots" to AMAZON.COM*MB3T81',
+      after: { comment: 'AMAZON.COM*MB3T81 · Amazon: items — Boots · tx-amz', label: 'items — Boots' },
+    })]);
+  });
 });
 
 describe('runSyncCore — the log never costs the work', () => {

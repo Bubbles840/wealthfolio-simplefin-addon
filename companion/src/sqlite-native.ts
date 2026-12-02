@@ -669,6 +669,12 @@ export interface NativeRuleCategorizedAmazonRow {
  * Amazon charges the order emails have labelled (`· Amazon: <label>` in the
  * note) whose spending category was set by a categorization RULE — the
  * fallback `fileAmazonCharges` replaces with the label's category.
+ *
+ * In the Spending page's accounts only, as the uncategorised list
+ * (IN_SPENDING_SCOPE): Wealthfolio refuses a category anywhere else, so a
+ * charge there would be offered every sync and refused every time — and,
+ * for an items note (#96), asked of the model again on every sync of its
+ * 60-day window.
  */
 export function getNativeRuleCategorizedAmazonRows(
   dbPath: string,
@@ -677,6 +683,10 @@ export function getNativeRuleCategorizedAmazonRows(
 ): NativeRuleCategorizedAmazonRow[] {
   if (!dbPath || !existsSync(dbPath)) return [];
   if (!validDateBounds(startInclusive, endExclusive)) return [];
+  // A split row is filed on its lines (in any taxonomy): its own assignment is not what the filers would replace.
+  const NOT_SPLIT = hasSpendingSplits(dbPath)
+    ? 'AND NOT EXISTS (SELECT 1 FROM spending_activity_splits s WHERE s.activity_id = a.id)'
+    : '';
   const query = `
     SELECT a.id AS activity_id, COALESCE(a.notes, '') AS notes, COALESCE(a.account_id, '') AS account_id,
            COALESCE(ac.name, '') AS account_name, ROUND(ABS(CAST(a.amount AS REAL)) * 100) AS amount_cents,
@@ -694,6 +704,8 @@ export function getNativeRuleCategorizedAmazonRows(
       AND COALESCE(a.notes, '') LIKE '%· Amazon:%'
       AND a.activity_date >= '${startInclusive}'
       AND a.activity_date < '${endExclusive}'
+      ${IN_SPENDING_SCOPE}
+      ${NOT_SPLIT}
     ORDER BY a.activity_date DESC, a.id;
   `;
   const rows = queryNativeDb<Record<string, unknown>>(
@@ -1721,6 +1733,34 @@ export function getNativeRuleFiledActivityIds(dbPath: string, categoryId: string
     (parts) => (parts.length >= 1 && parts[0] ? { activity_id: parts[0] } : null),
   );
   return rows.map((r) => String(r.activity_id));
+}
+
+/**
+ * One activity's split lines (every taxonomy), in order, in cents: what an
+ * Undo of an Amazon item filing compares before it changes anything (#96).
+ * `[]` when the database predates split lines; null — not [] — when it cannot
+ * be read at all. Live-only: the Undo checks these lines, then writes, so a
+ * stale snapshot could approve it against a split that has since been edited.
+ */
+export function getNativeActivitySplits(dbPath: string, activityId: string): Array<{ taxonomyId: string; categoryId: string; cents: number }> | null {
+  if (!dbPath || !existsSync(dbPath)) return null;
+  const has = tryQueryNativeDb(
+    dbPath, 'split lines table',
+    `SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'spending_activity_splits';`,
+    (parts) => (parts[0] ? { name: parts[0] } : null),
+    '|', undefined, true,
+  );
+  if (has === null) return null;
+  if (has.length === 0) return [];
+  const id = activityId.replace(/'/g, "''");
+  // Aliased: node:sqlite hands rows back under their column names, the CLI fallback by position.
+  return tryQueryNativeDb(
+    dbPath, 'activity split lines',
+    `SELECT taxonomy_id AS taxonomyId, category_id AS categoryId, CAST(ROUND(ABS(CAST(amount AS REAL)) * 100) AS INTEGER) AS cents
+     FROM spending_activity_splits WHERE activity_id = '${id}' ORDER BY sort_order, id;`,
+    (parts) => (parts.length >= 3 && parts[0] && parts[1] ? { taxonomyId: parts[0], categoryId: parts[1], cents: Number(parts[2]) } : null),
+    '|', undefined, true,
+  );
 }
 
 // ── "Why is this here?" (1.61) ───────────────────────────────────────────

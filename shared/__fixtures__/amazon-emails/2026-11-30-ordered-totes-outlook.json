@@ -1,0 +1,35 @@
+{
+  "note": "Issue #96 (InvestorGadget), Outlook.com-forwarded plain copy of an order confirmation, redacted as the card now redacts. Four items (3 + 1), no category line; the Grand Total covers every package, so no single charge matches it.",
+  "subject": "Ordered: \"SCOUT 3 Boys Zip Tote -...\" and 3 more items",
+  "plain": [
+    "From: Amazon.com <auto-confirm@amazon.com>",
+    "Subject: Ordered: \"SCOUT 3 Boys Zip Tote -...\" and 3 more items",
+    "[Header for shipment tracker]",
+    "Jordan, you scored some great Cyber Monday Deals!",
+    "[Completed] Ordered  [Pending] Shipped  [Pending] Out for delivery  [Pending] Delivered",
+    "Arriving Wednesday",
+    "Jordan - SPRINGFIELD, IL",
+    "Order # 111-0000001-0000001",
+    "View or edit order<https://www.amazon.com/gp/r.html",
+    "[SCOUT Bagette Market Tote - Large Reusable Grocery Bag - Nantucket Navy | ...]<https://www.amazon.com/gp/r.html",
+    "SCOUT Bagette Market Tote - Large...<https://www.amazon.com/gp/r.html",
+    "Quantity: 3",
+    "$2450",
+    "[SCOUT 3 Boys Zip Tote - Large Utility Tote, Zips Shut- Montauk Mint | ...]<https://www.amazon.com/gp/r.html",
+    "SCOUT 3 Boys Zip Tote - Large Uti...<https://www.amazon.com/gp/r.html",
+    "Quantity: 1",
+    "$4830",
+    "Grand Total:    $132.89"
+  ],
+  "html": [],
+  "expect": {
+    "status": "orders",
+    "orders": [{
+      "orderId": "111-0000001-0000001", "kind": "ordered", "totalCents": 13289, "itemCount": 4, "labels": [],
+      "items": [
+        { "title": "SCOUT Bagette Market Tote - Large Reusable Grocery Bag - Nantucket Navy", "quantity": 3, "unitCents": 2450 },
+        { "title": "SCOUT 3 Boys Zip Tote - Large Utility Tote, Zips Shut- Montauk Mint", "quantity": 1, "unitCents": 4830 }
+      ]
+    }]
+  }
+}

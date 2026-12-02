@@ -235,6 +235,17 @@ describe('fileAmazonCharges', () => {
     expect(deps.categories).not.toHaveBeenCalled();
     expect(deps.readConfig).not.toHaveBeenCalled();
   });
+
+  it('leaves an items note to the item filer, even one whose title a label rule would match (#96)', async () => {
+    // Read as a label, "Cat Food" fires the Pet Care rule's `\bcat\b` and the charge is filed unasked.
+    const { deps, assigned } = make({
+      uncategorized: vi.fn(async () => [{ activityId: 'a1', notes: 'AMAZON MKTPL*BB1 · Amazon: items — Purina Cat Food, 16 lb Bag · TRN-1' }]),
+      categories: vi.fn(async () => [...CATEGORIES, { id: 'cat-pet', name: 'Pet Care' }]),
+    });
+    const res = await fileAmazonCharges(deps as any);
+    expect(res).toMatchObject({ filed: 0, needRule: [], unknownCategories: [] });
+    expect(assigned).toEqual([]);
+  });
 });
 
 describe('a rule category is a fallback the order email replaces (v1.56.1)', () => {

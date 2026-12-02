@@ -369,10 +369,12 @@ export function resolveFiler(f: FilerInput): TxFiler | null {
     const rule = inferFilingRule(f.rules, f.row, f.categoryId);
     return { kind: 'rule', pattern: rule ? rule.pattern : null };
   }
-  // Any other auto filing reads as by hand: the Amazon and fee-reversal filers are the only automatic ones.
+  // Any other auto filing reads as by hand: the Amazon and fee-reversal filers are the only automatic ones. An Amazon
+  // items filing (#96) is the item filer's (`auto`, its why `Amazon: items — …`) or a Telegram Change (`you`).
   const filing = [...(f.history ?? [])]
     .filter((e) => !e.undone && (
-      ((e.kind === 'category-filed' || e.kind === 'opening-balance-filed') && afterCategoryId(e) === f.categoryId)
+      ((e.kind === 'category-filed' || e.kind === 'opening-balance-filed' || e.kind === 'amazon-items-filed')
+        && afterCategoryId(e) === f.categoryId)
       || isBookkeepingFiling(e, f.activityId, f.categoryName)))
     .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))[0];
   if (filing?.kind === 'opening-balance-filed') return { kind: 'opening' };
@@ -394,7 +396,8 @@ export function resolveFiler(f: FilerInput): TxFiler | null {
 export function withFilingDay(filer: TxFiler, history: readonly ChangeLogItem[] | null | undefined): TxFiler {
   if (filer.kind !== 'you' || filer.at) return filer;
   const mine = [...(history ?? [])]
-    .filter((e) => !e.undone && e.kind === 'category-filed' && e.actor === 'you' && afterCategoryId(e) !== null)
+    .filter((e) => !e.undone && (e.kind === 'category-filed' || e.kind === 'amazon-items-filed')
+      && e.actor === 'you' && afterCategoryId(e) !== null)
     .sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0))[0];
   return mine ? { kind: 'you', at: mine.at } : filer;
 }
