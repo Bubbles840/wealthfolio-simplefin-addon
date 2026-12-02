@@ -270,6 +270,25 @@ describe('htmlToText', () => {
     expect(text).not.toContain('color');
     expect(text).toContain('Essentials item');
   });
+
+  it("writes an image's alt text as its own [bracketed] line, as Outlook's text copy does", () => {
+    // #96: only the product image's alt text carries the whole title; the visible line is cut short.
+    const html = '<tr><td><a href="https://www.amazon.com/gp/r.html?x=1"><img src="https://m.media-amazon.com/i.jpg" '
+      + 'alt="Lands&#39; End Waterproof Insulated Womens Snow Boots, Winter Boots for Women, Black Zip Up, 6.5 Medium" width="90"></a></td>'
+      + '<td><a href="https://www.amazon.com/gp/r.html?x=2">Lands&#39; End Waterproof Insulated W...</a><br>Quantity: 1<br>'
+      + '<span>$</span><span>50</span><span>98</span></td></tr>';
+    expect(htmlToText(html).split('\n').map((l) => l.trim()).filter(Boolean)).toEqual([
+      "[Lands' End Waterproof Insulated Womens Snow Boots, Winter Boots for Women, Black Zip Up, 6.5 Medium]",
+      "Lands' End Waterproof Insulated W...",
+      'Quantity: 1',
+      '$', '50', '98',
+    ]);
+  });
+
+  it('writes no line for an image without alt text, and reads single-quoted alts', () => {
+    const html = '<img src="spacer.gif" alt=""><img src="logo.png"><img alt=\'Box &amp; Bag\' src="b.jpg"><p>Order #</p>';
+    expect(htmlToText(html).split('\n').map((l) => l.trim()).filter(Boolean)).toEqual(['[Box & Bag]', 'Order #']);
+  });
 });
 
 describe('buildAmazonMailParts', () => {

@@ -154,6 +154,9 @@ function decodeHtmlEntity(entity: string): string {
   }
 }
 
+/** `<img … alt="…">`; group 1 or 2 is the alt text. */
+const IMG_ALT = /<img\b[^>]*?\salt\s*=\s*(?:"([^"]*)"|'([^']*)')[^>]*>/gi;
+
 /**
  * Crude HTML→text, good enough for Amazon's mail: drop `<style>`/`<script>`
  * blocks (their content is not text a person reads), turn every remaining tag
@@ -164,10 +167,18 @@ function decodeHtmlEntity(entity: string): string {
  * `Lawn &amp; Garden`; an undecoded label is a different string from its
  * text/plain twin, and `mapAmazonLabel` would silently see two labels where
  * there is one.
+ *
+ * Image alt text is kept as its own `[alt]` line: Outlook's own text copy
+ * writes alts this way, and since ~Nov 2026 (#96) a product's full title lives
+ * only in its image's alt (the visible line is cut short with "...").
  */
 export function htmlToText(html: string | undefined | null): string {
   return String(html ?? '')
     .replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '\n')
+    .replace(IMG_ALT, (_m, dq?: string, sq?: string) => {
+      const alt = (dq ?? sq ?? '').replace(/\s+/g, ' ').trim();
+      return alt ? `\n[${alt}]\n` : '\n';
+    })
     .replace(/<[^>]+>/g, '\n')
     .replace(/&([a-zA-Z]+|#\d+|#x[0-9a-fA-F]+);/g, (_m, ent: string) => decodeHtmlEntity(ent));
 }
