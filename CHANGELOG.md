@@ -33,6 +33,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **A copied "couldn't be read" sample no longer carries your first name, the delivery line or real order numbers.**
   The "<name>, your package…" greeting, delivery lines written with a no-break space, a dash, a trailing link or a
   country, and order numbers (now numbered stand-ins, the same within one email) are removed.
+- **A Telegram "Change" on an Amazon label can no longer erase your mailbox settings.** If the companion couldn't
+  read the Amazon settings at that moment (an expired session, a connection blip, or unreadable saved settings), it
+  saved the new category over them with nothing else, dropping the mailbox host, user and app password, and Amazon
+  emails stopped being read until you entered them again. Now nothing is saved and the bot says so; tap Change
+  again, or set the category on the Amazon card.
 
 ## [1.79.0] - 2026-11-27
 

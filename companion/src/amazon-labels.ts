@@ -41,9 +41,13 @@ const MAX_LABEL_BUTTONS = 5;
 const MAX_SESSIONS = 50;
 
 export interface AmazonLabelMenuDeps {
+  /** `null` ONLY when nothing is stored. A failed or unreadable read must
+   *  reject (see `parseAmazonConfigForWrite`): the save below writes what this
+   *  returned plus one override, so a failure read as `null` would replace the
+   *  mailbox host, user and app password with the override alone. */
   readConfig(): Promise<AmazonMailConfig | null>;
-  /** MUST merge into the stored config. It holds the mailbox password, and a
-   *  whole-object write from a stale snapshot would delete it. */
+  /** Replaces the stored config with `next`, which the menu builds from a
+   *  `readConfig` taken just before it, so fields it does not edit survive. */
   writeConfig(next: AmazonMailConfig): Promise<void>;
   readLabels(): Promise<AmazonLabelCatalog>;
   writeLabels(map: AmazonLabelCatalog): Promise<void>;
@@ -84,6 +88,32 @@ interface Session {
    *  refers to what that message actually showed — even if the category list
    *  changed in between. */
   categories: string[];
+}
+
+/**
+ * The stored `amazon_config`, read for the menu's read-modify-write. Nothing
+ * stored is `null`. Anything else that is not a settings object THROWS, unlike
+ * the companion's usual `parseSecretJson`, which reads it as unset: the write
+ * that follows replaces the whole secret, so "unset" would leave only the label
+ * override and drop the mailbox host, user and app password. Left alone, the
+ * Amazon card can still show and re-save what is there.
+ *
+ * The error never carries the stored text: JSON.parse quotes the text around a
+ * bad token, and this text holds the password.
+ */
+export function parseAmazonConfigForWrite(raw: string | null): AmazonMailConfig | null {
+  if (!raw) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error('the stored Amazon settings are not readable JSON; left unchanged');
+  }
+  if (parsed === null) return null;
+  if (typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('the stored Amazon settings are not a settings object; left unchanged');
+  }
+  return parsed as AmazonMailConfig;
 }
 
 export function createAmazonLabelMenu(deps: AmazonLabelMenuDeps): AmazonLabelMenu {
