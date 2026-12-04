@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createAmazonLabelMenu } from './amazon-labels.js';
+import { createAmazonLabelMenu, parseAmazonConfigForWrite } from './amazon-labels.js';
 
 /** A menu over an in-memory config/catalogue pair, so a test can assert what
  *  was PERSISTED rather than what the code claimed to persist. */
@@ -135,5 +135,56 @@ describe('amazon label menu', () => {
     await menu.onCallback({ data: `cz:al:${token}` }, ui());
     await menu.onCallback({ data: `cz:alc:${token}:0` }, ui());
     expect(state.config.labelOverrides['Pet Supplies']).toBe('Groceries');
+  });
+
+  it('saves nothing when the stored settings cannot be read', async () => {
+    // The write after the read replaces the whole secret, so a failed read taken
+    // as "nothing stored" would leave only the override and drop the mailbox password.
+    const { menu, deps, state } = makeMenu({ readConfig: vi.fn(async () => { throw new Error('session expired'); }) });
+    const before = state.config;
+    const token = menu.keyboardFor(['Pet Supplies'])!.inline_keyboard[0][0].callback_data.slice('cz:al:'.length);
+    await menu.onCallback({ data: `cz:al:${token}` }, ui());
+    const u = ui();
+    await menu.onCallback({ data: `cz:alc:${token}:0` }, u);
+    expect(deps.writeConfig).not.toHaveBeenCalled();
+    expect(deps.writeLabels).not.toHaveBeenCalled();
+    expect(state.config).toBe(before);
+    expect(u.answer).toHaveBeenCalledWith(expect.stringContaining('Could not save'));
+  });
+});
+
+describe('parseAmazonConfigForWrite', () => {
+  it('reads nothing stored as null', () => {
+    expect(parseAmazonConfigForWrite(null)).toBeNull();
+    expect(parseAmazonConfigForWrite('')).toBeNull();
+    expect(parseAmazonConfigForWrite('null')).toBeNull();
+  });
+
+  it('returns the stored settings, password included', () => {
+    const raw = JSON.stringify({ host: 'imap.example.com', user: 'me@example.com', password: 'app-password', port: 993 });
+    expect(parseAmazonConfigForWrite(raw)).toEqual({
+      host: 'imap.example.com', user: 'me@example.com', password: 'app-password', port: 993,
+    });
+  });
+
+  it('throws on unreadable settings instead of reading them as unset', () => {
+    // Taken as unset, the label write would replace them; left alone, the Amazon
+    // card can still show and re-save what is there.
+    expect(() => parseAmazonConfigForWrite('{"host":"imap.example.com","password":"hunter2-secret"')).toThrow();
+  });
+
+  it('keeps the stored text out of the error, which is logged', () => {
+    // JSON.parse's own message quotes the text around an unexpected token
+    // (`..."password":hunter2-se"... is not valid JSON`), and this text holds the mailbox password.
+    let message = '';
+    try { parseAmazonConfigForWrite('{"password":hunter2-secret}'); } catch (err) { message = String(err); }
+    expect(message).not.toBe('');
+    expect(message).not.toContain('hunter2');
+  });
+
+  it('throws on stored JSON that is not a settings object', () => {
+    expect(() => parseAmazonConfigForWrite('[1,2]')).toThrow();
+    expect(() => parseAmazonConfigForWrite('42')).toThrow();
+    expect(() => parseAmazonConfigForWrite('"text"')).toThrow();
   });
 });

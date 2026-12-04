@@ -179,7 +179,7 @@ import { getNativeActivitySplits, getNativeWealthfolioSpending, getNativeWealthf
 import { publishUncategorizedStatusForDbPath } from './uncategorized-status.js';
 import { getNativePastFilings } from './sqlite-guess.js';
 import { createCategorizeController, SPENDING_TAXONOMY_ID } from './categorize.js';
-import { createAmazonLabelMenu, type AmazonLabelMenu } from './amazon-labels.js';
+import { createAmazonLabelMenu, parseAmazonConfigForWrite, type AmazonLabelMenu } from './amazon-labels.js';
 import { fileAmazonCharges } from './amazon-filing.js';
 import { fileAmazonItemCharges, type AmazonItemsCharge } from './amazon-items-filing.js';
 import { amazonItemsNoticeText, createAmazonItemsMenu, type AmazonItemsMenu } from './amazon-items-menu.js';
@@ -4443,9 +4443,11 @@ export function buildTelegramListenerDeps(wfClient: WealthfolioClient): Telegram
   });
 
   const amazonLabels: AmazonLabelMenu = sharedAmazonLabelMenu = createAmazonLabelMenu({
-    readConfig: () => wfClient.getAddonSecret('simplefin-sync', AMAZON_CONFIG_SECRET_KEY)
-      .then((raw) => parseSecretJson<any>(raw, AMAZON_CONFIG_SECRET_KEY))
-      .catch(() => null),
+    // No `.catch` and no `parseSecretJson`: a missing secret already reads null, and a failed or unreadable read
+    // must reject. The menu writes back what this returns plus one override, so "unset" would drop the password.
+    readConfig: async () => parseAmazonConfigForWrite(
+      await wfClient.getAddonSecret('simplefin-sync', AMAZON_CONFIG_SECRET_KEY),
+    ),
     writeConfig: (next) => wfClient.setAddonSecret(
       'simplefin-sync', AMAZON_CONFIG_SECRET_KEY, JSON.stringify(next),
     ),
