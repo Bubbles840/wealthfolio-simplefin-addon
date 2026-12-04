@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.80.0] - 2026-12-04
+
+Update both halves: the add-on in the app (no new permissions) and the companion
+image. Amazon item names and the OpenAI-compatible receipt reader each need both.
+From before 1.78.0, read its notes too: Replace token needs both halves updated.
+From before 1.70.0, use **Install from File** with this zip, as 1.70.0 says.
+
 ### Added
 - **The receipt reader works with OpenAI-compatible model servers** (oMLX, LM
   Studio, llama.cpp, vLLM), with an optional API key, as well as Ollama. Needs a
