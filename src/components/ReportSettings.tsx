@@ -1,6 +1,6 @@
 import React from 'react';
 import { CollapsibleCard, SectionLabel } from './ui';
-import { DEFAULT_DRIFT_ALERT_THRESHOLD_DOLLARS } from '../../shared/sync-core';
+import { BASELINE_FIX_MIN_DRIFT_AGE_MS, DEFAULT_DRIFT_ALERT_THRESHOLD_DOLLARS } from '../../shared/sync-core';
 import {
   NOTIF_CARD,
   SUGGESTED_LARGE_TX_THRESHOLD,
@@ -198,6 +198,8 @@ export function ReportSettings({ cfg, onChange, isOpen, toggleCard }: Props) {
             Announces an account whose bank balance and Wealthfolio valuation
             differ by more than this. On at ${DEFAULT_DRIFT_ALERT_THRESHOLD_DOLLARS}{' '}
             unless you untick it — clearing the amount alone will not turn it off.
+            Investment accounts follow the market, so they are only announced
+            after {Math.round(BASELINE_FIX_MIN_DRIFT_AGE_MS / 86_400_000)} days of difference.
           </div>
         </div>
       </div>

@@ -514,7 +514,8 @@ export interface SyncResult {
   }>;
   /** Accounts that opened a new drift episode this run — a TRUSTWORTHY drift
    *  measurement past the alert threshold that the user has not been told about
-   *  yet. One entry per episode, not per sync. */
+   *  yet. One entry per episode, not per sync. An investment account opens its
+   *  episode silently and is only ever reported as `aged`. */
   balanceDriftAlerts: Array<{
     /** Key into the persisted drift-alert ledger, so a failed send can be rolled
      *  back to un-alerted (see the companion). */
@@ -4135,6 +4136,13 @@ async function runSyncPass(
     if (measuredDrift !== null && driftAlertThresholdCents > 0) {
       const overThreshold = Math.abs(Math.round(measuredDrift * 100)) > driftAlertThresholdCents;
       const open = driftAlerts[sfAccount.id];
+      // An investment account gets no young notice. Its bank balance is a
+      // valuation the feed refreshes every day or so, while Wealthfolio follows
+      // the latest quotes, so an ordinary market move crosses the threshold and
+      // back again, and each crossing would announce a new episode. The episode
+      // is still recorded, so the Sync page, the auto-adjust age gate and the
+      // `aged` alert all work as before.
+      const investment = isInvestmentAccountType(wfTypes.get(wfAccountId)) || wfModes.get(wfAccountId) === 'HOLDINGS';
       if (overThreshold) {
         if (!open) {
           driftAlerts[sfAccount.id] = {
@@ -4143,7 +4151,7 @@ async function runSyncPass(
             alerted: true,
           };
           driftAlertsChanged = true;
-          balanceDriftAlerts.push({
+          if (!investment) balanceDriftAlerts.push({
             sfinAccountId: sfAccount.id,
             accountName: wfNames.get(wfAccountId) || sfAccount.name,
             driftAmount: measuredDrift,
@@ -4153,7 +4161,7 @@ async function runSyncPass(
             // drift is usually the bank's balance ahead of its own feed.
             phase: 'young',
           });
-        } else if (!open.alerted) {
+        } else if (!open.alerted && !investment) {
           // A previous run queued this episode but delivery failed and the
           // companion rolled `alerted` back. Re-queue it — same episode, so
           // `firstDetectedAt` and the original figure stay put; retrying an
