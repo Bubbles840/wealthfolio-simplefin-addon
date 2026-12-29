@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Investment accounts no longer send "Waiting on the bank feed".** Their bank balance updates every day or so while
+  Wealthfolio follows the latest prices, so ordinary market moves kept setting it off. A difference that lasts 10 days
+  is still reported. Cash accounts and cards are unchanged.
+
 ## [1.80.0] - 2026-12-04
 
 Update both halves: the add-on in the app (no new permissions) and the companion

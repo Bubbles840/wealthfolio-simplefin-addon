@@ -1672,6 +1672,59 @@ describe('runSyncCore', () => {
     expect(recurrence.balanceDriftAlerts).toHaveLength(1);
   });
 
+  describe('on an investment account', () => {
+    const investmentSeeds: Array<[string, Partial<FakeHostSeed>]> = [
+      ['SECURITIES', { accountTypes: { 'wf-a': 'SECURITIES' } }],
+      ['CRYPTOCURRENCY', { accountTypes: { 'wf-a': 'CRYPTOCURRENCY' } }],
+      ['HOLDINGS mode', { trackingModes: { 'wf-a': 'HOLDINGS' } }],
+    ];
+
+    it.each(investmentSeeds)('opens the episode without a young notice, on every crossing (%s)', async (_name, extra) => {
+      const valuations = new Map([['wf-a', 2175.23]]);
+      const { host, store } = createFakeHost({ ...driftSeed(valuations), ...extra });
+      expect((await runSyncCore(host, store, {})).balanceDriftAlerts).toEqual([]);
+      expect(await store.getDriftAlerts()).toEqual({
+        'sfin-1': { driftAmount: 1300.0, firstDetectedAt: expect.any(String), alerted: true },
+      });
+      // The market brings it back under the threshold and over it again.
+      valuations.set('wf-a', 3475.23);
+      await runSyncCore(host, store, { force: true });
+      expect(await store.getDriftAlerts()).toEqual({});
+      valuations.set('wf-a', 2175.23);
+      expect((await runSyncCore(host, store, { force: true })).balanceDriftAlerts).toEqual([]);
+    });
+
+    it('does not retry a young notice an older version failed to deliver', async () => {
+      const seed = driftSeed();
+      seed.accountTypes = { 'wf-a': 'SECURITIES' };
+      const threeDays = new Date(Date.now() - 3 * 86400_000).toISOString();
+      seed.driftAlerts = { 'sfin-1': { driftAmount: 1300.0, firstDetectedAt: threeDays, alerted: false } };
+      const { host, store } = createFakeHost(seed);
+      expect((await runSyncCore(host, store, {})).balanceDriftAlerts).toEqual([]);
+    });
+
+    it.each([true, false])('still reports a difference that has stood for 10 days, once (alerted: %s)', async (alerted) => {
+      const seed = driftSeed();
+      seed.accountTypes = { 'wf-a': 'SECURITIES' };
+      const eleven = new Date(Date.now() - 11 * 86400_000).toISOString();
+      seed.driftAlerts = { 'sfin-1': { driftAmount: 1300.0, firstDetectedAt: eleven, alerted } };
+      const { host, store } = createFakeHost(seed);
+      expect((await runSyncCore(host, store, {})).balanceDriftAlerts).toEqual([expect.objectContaining({ phase: 'aged' })]);
+      expect((await runSyncCore(host, store, { force: true })).balanceDriftAlerts).toEqual([]);
+    });
+
+    it('still holds the automatic plug back while the episode is young', async () => {
+      const seed = driftSeed();
+      seed.accountTypes = { 'wf-a': 'SECURITIES' };
+      seed.autoHeal = true;
+      seed.autoAdjust = true;
+      const { host, store, imported } = createFakeHost(seed);
+      await runSyncCore(host, store, { heal: true });
+      await runSyncCore(host, store, { heal: true, force: true });
+      expect(imported.flat().some((r) => r.comment.startsWith('Balance adjustment'))).toBe(false);
+    });
+  });
+
   it('defaults to a $100 threshold when the user has never set one', async () => {
     const under = createFakeHost(driftSeed(new Map([['wf-a', 3400.0]])));
     // 3475.23 − 3400.00 = 75.23: real, shown on the Sync page, not worth a ping.
