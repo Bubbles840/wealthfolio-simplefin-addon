@@ -341,4 +341,87 @@ describe('fileAmazonItemCharges', () => {
     expect(res.waiting).toBe(2);
     expect(m.attempts()).toEqual({ [accountTxKey('sfin-1', `TRN-${n - 1}`)]: 1 });
   });
+
+  it('files per-item Subscribe & Save charges independently from consumedItems with distinct change drafts (#101)', async () => {
+    const k1 = accountTxKey('sfin-1', 'TRN-1');
+    const k2 = accountTxKey('sfin-1', 'TRN-2');
+    const m = make({
+      uncategorized: vi.fn(async () => [
+        row({ activityId: 'act-1', notes: 'AMAZON MKTPL*AA1 · Amazon: items — Waterproof Snow Boots · TRN-1', amountCents: 5562 }),
+        row({ activityId: 'act-2', notes: 'AMAZON MKTPL*BB2 · Amazon: items — Fish Oil · TRN-2', amountCents: 3179 }),
+      ]),
+      ledger: vi.fn(async () => ({
+        '111-0000001-0000001|shipped|8741': {
+          orderId: '111-0000001-0000001',
+          kind: 'shipped' as const,
+          totalCents: 8741,
+          itemCount: 2,
+          labels: [],
+          items: [BOOTS, FISH],
+          emailDate: '2026-11-27',
+          consumedItems: { '0': k1, '1': k2 },
+        },
+      })),
+      categorizeItems: vi.fn(async (_s: string, titles: string[]) => ({
+        state: 'ok' as const,
+        ids: titles.map((t) => (t === BOOTS.title ? 'cat-clo' : 'cat-hea')),
+      })),
+    });
+
+    const res = await fileAmazonItemCharges(m.deps);
+    expect(m.writes).toEqual(['assign act-1 cat-clo', 'assign act-2 cat-hea']);
+    expect(res.filed.map((c) => ({ id: c.activityId, items: c.items }))).toEqual([
+      { id: 'act-1', items: [BOOTS] },
+      { id: 'act-2', items: [FISH] },
+    ]);
+    expect(m.recorded).toHaveLength(2);
+    expect(m.recorded[0]).toMatchObject({
+      kind: 'amazon-items-filed',
+      subject: expect.objectContaining({ txKeys: [k1], activityIds: ['act-1'], amountCents: -5562 }),
+      before: null,
+      after: { categoryId: 'cat-clo', categoryName: 'Clothing' },
+    });
+    expect(m.recorded[1]).toMatchObject({
+      kind: 'amazon-items-filed',
+      subject: expect.objectContaining({ txKeys: [k2], activityIds: ['act-2'], amountCents: -3179 }),
+      before: null,
+      after: { categoryId: 'cat-hea', categoryName: 'Health' },
+    });
+  });
+
+  it('skips filing when two ledger records claim the same txKey with conflicting items', async () => {
+    const k1 = accountTxKey('sfin-1', 'TRN-1');
+    const m = make({
+      uncategorized: vi.fn(async () => [
+        row({ activityId: 'act-1', notes: 'AMAZON MKTPL*AA1 · Amazon: items — Waterproof Snow Boots · TRN-1', amountCents: 5562 }),
+      ]),
+      ledger: vi.fn(async () => ({
+        '111-0000001-0000001|shipped|8741': {
+          orderId: '111-0000001-0000001',
+          kind: 'shipped' as const,
+          totalCents: 8741,
+          itemCount: 2,
+          labels: [],
+          items: [BOOTS, FISH],
+          emailDate: '2026-11-27',
+          consumedItems: { '0': k1 },
+        },
+        '111-0000002-0000002|shipped|5562': {
+          orderId: '111-0000002-0000002',
+          kind: 'shipped' as const,
+          totalCents: 5562,
+          itemCount: 1,
+          labels: [],
+          items: [FISH],
+          emailDate: '2026-11-27',
+          consumedBy: k1,
+        },
+      })),
+    });
+
+    const res = await fileAmazonItemCharges(m.deps);
+    expect(res.filed).toEqual([]);
+    expect(m.writes).toEqual([]);
+    expect(m.recorded).toEqual([]);
+  });
 });

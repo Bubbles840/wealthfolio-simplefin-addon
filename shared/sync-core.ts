@@ -20,9 +20,9 @@ import type { FeedTx, ExistingRow } from './reconcile.js';
  *  WRITING the prefix, so importers keep finding the name here. */
 export { IN_TRANSIT_COMMENT_PREFIX };
 import {
-  matchAmazonCharge, consumeAmazonMatch, amazonDescription,
+  matchAmazonCharges, amazonDescription,
 } from './amazon-ledger.js';
-import type { AmazonLedger } from './amazon-ledger.js';
+import type { AmazonLedger, AmazonMatch } from './amazon-ledger.js';
 import {
   consumeVenmoMatch, isReadableVenmoLedger, matchVenmoPayments, venmoDescription, type VenmoLedger, type VenmoMatch,
 } from './venmo-ledger.js';
@@ -2629,6 +2629,36 @@ async function runSyncPass(
   /** Every transaction id any account reported on this run (retired ids left out). */
   const liveTxIds = new Set(accountSet.accounts.flatMap((a) => (a.transactions ?? []).map((tx) => tx.id)));
 
+  // Which Amazon order (or Subscribe & Save shipment item, #101) each bank row
+  // is, decided in two passes for the whole run before the per-account loop:
+  // whole-order exact matches resolve first in any feed order so a per-item
+  // fallback can never steal a whole-order charge, and outflows only qualify
+  // for per-item matching so refunds never consume purchase items.
+  let amazonMatches: Map<string, AmazonMatch> = new Map();
+  if (amazonEnabled) {
+    const matched = matchAmazonCharges(
+      amazonLedger,
+      [...feedOf].flatMap(([sfAccount, txs]) => txs.flatMap((tx) => {
+        const amount = parseFloat(tx.amount);
+        if (Number.isNaN(amount)) return [];
+        return [{
+          description: tx.description,
+          amountCents: Math.round(Math.abs(amount) * 100),
+          // txEpoch hands back SimpleFin's native SECONDS. Passing that as ms puts
+          // every charge in 1970, outside every window, so Amazon matching just
+          // silently never fires — which is precisely the failure this feature is
+          // built to avoid, and is invisible without an end-to-end test.
+          postedMs: txEpoch(tx)! * 1000,
+          txKey: accountTxKey(sfAccount.id, tx.id),
+          direction: amount < 0 ? 'out' as const : 'in' as const,
+        }];
+      })),
+    );
+    amazonMatches = matched.matches;
+    amazonLedger = matched.ledger;
+    if (matched.changed) amazonLedgerChanged = true;
+  }
+
   // Which Venmo payment each bank row is, decided for the whole run at once
   // (ruling P3-K): one payment to one row, in any feed order, across accounts.
   // A posted row competes, whatever its type or override (a transfer or a
@@ -2872,16 +2902,7 @@ async function runSyncPass(
       // enriching first would change what those rules see.
       let description = tx.description;
       if (amazonEnabled) {
-        const hit = matchAmazonCharge(amazonLedger, {
-          description: tx.description,
-          amountCents: Math.round(Math.abs(amount) * 100),
-          // txEpoch hands back SimpleFin's native SECONDS. Passing that as ms puts
-          // every charge in 1970, outside every window, so Amazon matching just
-          // silently never fires — which is precisely the failure this feature is
-          // built to avoid, and is invisible without an end-to-end test.
-          postedMs: txEpoch(tx)! * 1000,
-          txKey: key,
-        });
+        const hit = amazonMatches.get(key) ?? null;
         // Still matched and consumed when the person undid this charge's
         // label: the order HAS been found, and a live record would be offered
         // to the next charge of the same amount. Only the label stays off.
@@ -2892,14 +2913,6 @@ async function runSyncPass(
             forAccount.set(tx.id, { bare: tx.description, enriched: description });
             amazonLabelled.set(sfAccount.id, forAccount);
           }
-        }
-        if (hit) {
-          // Consumed even when this row already exists in Wealthfolio and so
-          // won't be re-written: the charge for that order HAS been found, and
-          // leaving the record live would offer it to the next charge of the
-          // same amount.
-          amazonLedger = consumeAmazonMatch(amazonLedger, hit, key);
-          amazonLedgerChanged = true;
         }
       }
       // A Venmo note goes on after typing too, matched on the bank's own text
