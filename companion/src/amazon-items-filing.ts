@@ -23,7 +23,7 @@
 import { AMAZON_ITEM_MAX_ATTEMPTS } from '../../shared/amazon-item-filings.js';
 import type { AmazonMailConfig } from '../../shared/amazon-config.js';
 import type { AmazonItem } from '../../shared/amazon.js';
-import { AMAZON_ITEMS_NOTE_MARK, amazonItemsNote, type AmazonLedger } from '../../shared/amazon-ledger.js';
+import { AMAZON_ITEMS_NOTE_MARK, amazonItemsByTxKey, amazonItemsNote, type AmazonLedger } from '../../shared/amazon-ledger.js';
 import {
   amazonItemsFiledChange, type ChangeAccount, type ChangeActor, type ChangeDraft, type ItemFilingSide,
 } from '../../shared/change-entries.js';
@@ -162,11 +162,9 @@ export async function fileAmazonItemCharges(deps: AmazonItemsFilingDeps): Promis
     const nameOf = (id: string) => nameById.get(id) ?? '';
 
     // A charge consumes every record of its order (ordered, shipped, ...), each listing the same items: take one
-    // record's, as the note does, or every item would count twice.
-    const itemsByKey = new Map<string, AmazonItem[]>();
-    for (const rec of Object.values(ledger)) {
-      if (rec.consumedBy && rec.items?.length && !itemsByKey.has(rec.consumedBy)) itemsByKey.set(rec.consumedBy, rec.items);
-    }
+    // record's, as the note does, or every item would count twice. Per-item matches (#101) map each charge to its
+    // own single item from `consumedItems`.
+    const itemsByKey = amazonItemsByTxKey(ledger);
     const remembered = (title: string): string | null => {
       for (const list of [amazonFilings, receiptFilings]) {
         const id = rememberedCategory(title, list);
