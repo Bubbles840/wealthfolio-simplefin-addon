@@ -1278,6 +1278,56 @@ export function descriptionFromComment(text: string | null | undefined): string 
   return (sep === -1 ? c : c.slice(0, sep)).trim();
 }
 
+/**
+ * The description half of a comment for an in-place update (`plan.updates`).
+ *
+ * When a pending row posts (under the same tx id or a new one matched by Pass 2)
+ * or updates in place, `toActivityUpdate` rebuilds the comment so ` · pending`,
+ * `IN_TRANSIT_COMMENT_PREFIX`, and the trailing ` · <txId>` stay accurate. If
+ * the stored note carries extra ` · `-separated segment(s) beyond the raw bank
+ * text (e.g. `<bank text> · Amazon: <item> · TRN-1 · pending` or
+ * `<bank text> · Birthday gift · TRN-1 · pending`), preserve the stored
+ * description instead of wiping it back to the feed's text (#100) — matching
+ * `planAmazonLateLabels` / `planVenmoLateNotes`, which treat an edited note as
+ * the user's.
+ *
+ * An unedited note (same segment count as the raw bank text, or already equal
+ * to the raw/enriched feed description) uses `enrichedFeedDesc` so bank
+ * settlement refinements and post-settlement Venmo/Amazon enrichment still
+ * apply.
+ */
+export function descriptionForUpdate(
+  storedComment: string | null | undefined,
+  rawFeedDesc: string | undefined,
+  enrichedFeedDesc: string,
+  suppressedSegments?: ReadonlySet<string>,
+): string {
+  const storedDesc = descriptionFromComment(storedComment);
+  if (!storedDesc) return enrichedFeedDesc;
+  const rawTrim = (rawFeedDesc ?? '').trim();
+  const rawParts = rawTrim ? rawTrim.split(' · ').map((s) => s.trim()).filter(Boolean) : [];
+  let storedParts = storedDesc.split(' · ').map((s) => s.trim()).filter(Boolean);
+  let effectiveStored = storedDesc;
+  if (suppressedSegments && suppressedSegments.size > 0) {
+    const filtered = storedParts.filter((p) => !suppressedSegments.has(p));
+    if (filtered.length !== storedParts.length) {
+      storedParts = filtered;
+      effectiveStored = filtered.join(' · ');
+      if (!effectiveStored) return enrichedFeedDesc;
+    }
+  }
+  if (effectiveStored === rawTrim || effectiveStored === enrichedFeedDesc.trim()) return enrichedFeedDesc;
+  if (storedParts.length > rawParts.length) return effectiveStored;
+  // Even if the bank's posted description gained a ` · ` segment, preserve a
+  // recognizable Amazon/Venmo label segment that the raw bank text lacks (and
+  // that was not explicitly suppressed above).
+  const rawSet = new Set(rawParts);
+  if (storedParts.some((p) => (p.startsWith('Amazon: ') || p.startsWith('Venmo: ')) && !rawSet.has(p))) {
+    return effectiveStored;
+  }
+  return enrichedFeedDesc;
+}
+
 /** An existing row plus the three things linking needs that reconciliation
  *  doesn't: the account's currency, whatever group the host says the row is
  *  already in (only meaningful when `capabilities.readsSourceGroupId`), and the
@@ -2465,6 +2515,16 @@ async function runSyncPass(
   // account's bank description, and the wrong SIGN fed into both the drift
   // measurement and the starting-balance baseline.
   const descByKey = new Map<string, string>();
+  const rawDescByKey = new Map<string, string>();
+  const suppressedSegmentsByKey = new Map<string, Set<string>>();
+  const markSuppressedSegment = (key: string, bare: string, enriched: string) => {
+    const prefix = `${bare} · `;
+    const seg = enriched.startsWith(prefix) ? enriched.slice(prefix.length).trim() : '';
+    if (!seg) return;
+    let set = suppressedSegmentsByKey.get(key);
+    if (!set) { set = new Set(); suppressedSegmentsByKey.set(key, set); }
+    set.add(seg);
+  };
   const signedByKey = new Map<string, number>();
 
   // Amazon order categories, folded into the description below.
@@ -2892,6 +2952,9 @@ async function runSyncPass(
             forAccount.set(tx.id, { bare: tx.description, enriched: description });
             amazonLabelled.set(sfAccount.id, forAccount);
           }
+        } else if (hit) {
+          const suppressed = amazonDescription(description, hit.labels, hit.partial, hit.items);
+          if (suppressed !== description) markSuppressedSegment(key, description, suppressed);
         }
         if (hit) {
           // Consumed even when this row already exists in Wealthfolio and so
@@ -2918,12 +2981,16 @@ async function runSyncPass(
             venmoNoted.set(sfAccount.id, forAccount);
             description = enriched;
           }
+        } else if (hit) {
+          const suppressed = venmoDescription(description, hit.note);
+          if (suppressed !== description) markSuppressedSegment(key, description, suppressed);
         }
         if (hit) {
           if (venmoLedger[hit.key]?.consumedBy !== key) venmoConsumed.set(hit.key, key);
           venmoLedger = consumeVenmoMatch(venmoLedger, hit, key);
         }
       }
+      rawDescByKey.set(key, tx.description);
       descByKey.set(key, description);
       signedByKey.set(key, amount);
       // Pending transactions are provisional — exclude them from transfer
@@ -3083,7 +3150,9 @@ async function runSyncPass(
     for (const p of prepared) {
       const noted = venmoNoted.get(p.sfAccountId)?.get(p.tx.id);
       if (!noted || !(isTransferType(p.type) || p.inTransit)) continue;
-      descByKey.set(accountTxKey(p.sfAccountId, p.tx.id), noted.bare);
+      const key = accountTxKey(p.sfAccountId, p.tx.id);
+      markSuppressedSegment(key, noted.bare, noted.enriched);
+      descByKey.set(key, noted.bare);
       venmoNoted.get(p.sfAccountId)!.delete(p.tx.id);
     }
   }
@@ -4203,6 +4272,8 @@ async function runSyncPass(
     // id gives readable, unique titles; the ` · pending` suffix marks rows that
     // haven't settled so they can be reconciled when they post.
     const cashSymbol = `$CASH-${sfAccount.currency}`;
+    const formatComment = (t: FeedTx, description: string): string =>
+      `${t.inTransit ? IN_TRANSIT_COMMENT_PREFIX : ''}${description} · ${t.txId}${t.pending ? PENDING_SUFFIX : ''}`;
     const toActivityCreate = (t: FeedTx): ActivityWrite => ({
       accountId: t.wfAccountId,
       activityType: t.type,
@@ -4218,7 +4289,7 @@ async function runSyncPass(
       currency: sfAccount.currency,
       // The in-transit marker goes at the FRONT: txIdFromComment parses the
       // `… · <txId>` SUFFIX, and every reconciliation match depends on it.
-      comment: `${t.inTransit ? IN_TRANSIT_COMMENT_PREFIX : ''}${descByKey.get(accountTxKey(sfAccount.id, t.txId)) ?? ''} · ${t.txId}${t.pending ? PENDING_SUFFIX : ''}`,
+      comment: formatComment(t, descByKey.get(accountTxKey(sfAccount.id, t.txId)) ?? ''),
       // The rule's classifier, and ONLY when a rule set one. The key is absent
       // rather than `''` on every other row: this field is patch-shaped, so an
       // empty string is a positive instruction to CLEAR — it would wipe a
@@ -4241,6 +4312,16 @@ async function runSyncPass(
       // Never mark a row that is already one half of a link: Wealthfolio then
       // reports the whole pair as conflicting (see planExternalMarkerStamp).
       const stored = existing.find((r) => r.wfId === wfId);
+      if (stored) {
+        const key = accountTxKey(sfAccount.id, t.txId);
+        const desc = descriptionForUpdate(
+          stored.comment,
+          rawDescByKey.get(key),
+          descByKey.get(key) ?? '',
+          suppressedSegmentsByKey.get(key),
+        );
+        write.comment = formatComment(t, desc);
+      }
       if (stored && (stored.sourceGroupId || stored.flowExternal === false)) delete write.metadata;
       return withUpdateFields(wfId, write);
     };
@@ -4271,9 +4352,11 @@ async function runSyncPass(
       // Row-by-row fallback on a refusal: the bulk endpoint is all-or-nothing,
       // so one un-importable row would otherwise discard this account's whole
       // batch and report it as a quiet `0 imported`.
+      const plannedUpdates = plan.updates.map((u) => toActivityUpdate(u.wfId, u.to));
+      const plannedCommentByWfId = new Map(plannedUpdates.map((w) => [w.id!, w.comment]));
       const result = await saveWithRowFallback(host, {
         creates: plan.creates.map(toActivityCreate),
-        updates: plan.updates.map((u) => toActivityUpdate(u.wfId, u.to)),
+        updates: plannedUpdates,
         deleteIds: plan.deleteIds,
       });
       // Only creates are new imports; updates/deletes are reconciliation.
@@ -4432,14 +4515,20 @@ async function runSyncPass(
         const t = txId ? updatedFeedByTxId.get(txId) : undefined;
         if (!txId || !t || !a.id || !plannedUpdateIds.has(a.id)) continue;
         const prior = linkRowByKey.get(accountTxKey(sfAccount.id, txId));
+        const writtenComment = a.comment ?? plannedCommentByWfId.get(a.id);
+        const cleanComment = writtenComment?.startsWith(IN_TRANSIT_COMMENT_PREFIX)
+          ? writtenComment.slice(IN_TRANSIT_COMMENT_PREFIX.length)
+          : writtenComment;
         linkRowByKey.set(accountTxKey(sfAccount.id, txId), {
-          // `comment` is deliberately left unset so toLinkLeg rebuilds a clean
-          // `<description> · <txId>` — a promoted row must not keep the
-          // placeholder's in-transit prefix. absCents is the FULL amount: every
-          // row that reaches linkPair or the relink sweep is a real transfer leg
-          // (a placeholder is never paired), which books its whole amount.
+          // Carry the updated comment (with any in-transit prefix stripped) so
+          // linkPair and the relink sweep keep user-added note segments while
+          // never resurrecting a placeholder's in-transit marker (#100).
+          // absCents is the FULL amount: every row that reaches linkPair or the
+          // relink sweep is a real transfer leg (a placeholder is never paired),
+          // which books its whole amount.
           wfId: a.id, wfAccountId: t.wfAccountId, txId, absCents: t.absCents,
           type: t.type, date: t.date, pending: t.pending, currency: sfAccount.currency,
+          ...(cleanComment ? { comment: cleanComment } : {}),
           // An update cannot clear a stored asset, so a phantom one survives the
           // promotion — keep it visible to the relink sweep below.
           assetId: prior?.assetId,
@@ -4483,9 +4572,10 @@ async function runSyncPass(
           const stored = to ? planExisting.find((r) => r.wfId === a.id) : undefined;
           if (!to || !stored) continue;
           const key = accountTxKey(sfAccount.id, to.txId);
+          const writtenComment = a.comment ?? plannedCommentByWfId.get(stored.wfId);
           const facts = () => ({
             account: accountRef, txKey: key, activityId: stored.wfId,
-            description: descByKey.get(key) ?? descriptionFromComment(stored.comment),
+            description: (writtenComment ? descriptionFromComment(writtenComment) : '') || (descByKey.get(key) ?? descriptionFromComment(stored.comment)),
             amountCents: signedCentsOf(to.txId, to.type, to.absCents), date: to.date,
           });
           // A pending row that has posted is rewritten by this update, and the
